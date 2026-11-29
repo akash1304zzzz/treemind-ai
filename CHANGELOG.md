@@ -1,0 +1,83 @@
+# Changelog
+
+All notable changes, architectural pivots, features, and fixes for **TreeMind AI** are documented in this file.
+
+> **Maintainer Note:** Every release or feature update should append a new entry under `[Unreleased]` or a dated version section (`## [X.Y.Z] - YYYY-MM-DD`) before pushing to `main` so this document stays the single source of truth for version history.
+
+---
+
+## [2.0.0] - 2026-11-29 — Local-First Storage & Package Token Architecture
+
+### Architecture & Storage Pivot
+- **100% On-Device Storage (`frontend/src/services/storage.js`)**: Migrated all user data (notes, markdown summaries, tags, categories, queue items, per-note chat histories, settings, and credit balances) to local **IndexedDB** (`treemind_local_db`).
+- **Offline Thumbnail Caching**: Extracted thumbnails are downloaded as `Blob`s and cached directly in IndexedDB for full offline viewing.
+- **Data Ownership & Backup**: Added one-click **Export All Data (JSON)** and **Import Backup** in **My Account & Credits**.
+- **Supabase Removed**: Deleted `backend/supabaseClient.js`, `backend/admin_schema.sql`, `backend/migrate.js`, and removed `@supabase/supabase-js` from `backend/package.json`. No user notes, URLs, or personal data are stored in a central database.
+- **Zero-Login Boot + Optional Local PIN**: Removed remote server login blocking (`/api/login`); the app boots directly into the local workspace, with an optional device-only PIN lock configurable in Settings.
+
+### Stateless Backend (`backend/`)
+- **`POST /api/extract`**: Stateless extraction endpoint (`backend/ingest.js` `extractUrl`) that scrapes metadata (YouTube, Instagram, Facebook, webpages), generates structured notes via Gemini / NVIDIA NIM, streams progress logs, and returns the completed note + base64 thumbnail directly to the device without DB writes.
+- **`POST /api/chat`**: Stateless follow-up Q&A endpoint scoped to the provided note summary and local chat history.
+- **`POST /api/token/verify` & `POST /api/token/generate`**: Stateless cryptographic voucher verification and admin generation endpoints.
+
+### Credit Packages & Admin Pivot
+- **Credit & Package Token System (`frontend/src/services/tokenService.js`)**:
+  - New installs start with **20 free summaries** tracked locally on the device.
+  - Users can purchase summary packages (`20`, `50`, `100`, `250`, or `UNL` Unlimited) and redeem HMAC-SHA256 signed voucher codes (`TM-<amount>-<payload>-<signature>`) directly in **My Account & Credits**.
+  - Duplicate token redemption is blocked locally per token ID.
+- **Admin Voucher Generator (`frontend/src/AdminView.jsx`, `backend/admin.js`)**:
+  - Replaced database user/notes/audit management with a **Token Voucher Generator** (single or batch generation up to 50, copy-all, CSV export) and a **Diagnostics** panel (server health, API key status, live extraction test).
+
+### Release & CI Updates
+- Bumped frontend and Android CI release version from `0.1.0` to `2.0.0`.
+- Updated GitHub Release notes template in `.github/workflows/build-android.yml` for the local-first workflow.
+
+---
+
+## [0.1.0-75+] - 2026-11-01 — Offline Fallback & User Note Support
+- `af28645` — Added resilient offline fallback for paused Supabase and local dev proxy.
+- `c3c574b` — Persisted `userNote` to queue and injected user context into the LLM prompt.
+
+---
+
+## [0.1.0-64 .. 0.1.0-75] - 2026-08-16 to 2026-08-23 — Android Share Intents, Calendar View & UI Polish
+- `d04e81f` (`v0.1.0-75`) — Added "Why are you saving this?" User Note input to queue UI and LLM prompt.
+- `88390f3` (`v0.1.0-74`) — Added **Calendar View** (`CalendarView.jsx`) for tracking daily saved reels.
+- `1ac51d4` (`v0.1.0-73`) — Fixed explicit intent handover for Android warm starts.
+- `901fcac` (`v0.1.0-72`) — Replaced Share Modal select dropdown with native custom accordion folder selector.
+- `dbe179c` (`v0.1.0-71`) — Fixed Android app lifecycle intent listeners and dynamic version codes in `build-android.yml`.
+- `fce9589` (`v0.1.0-70`) — Added automated "What's New" commit message section to GitHub Releases.
+- `1e9da20` (`v0.1.0-69`) & `6f71514` (`v0.1.0-68`) — Integrated Capacitor `SendIntent` plugin and full Android Share Target modal.
+- `cf3e1ff` (`v0.1.0-67`) — Fixed mobile Folders tab layout and added app version badge.
+- `c2b2be9` (`v0.1.0-66`) — Configured default Vercel cloud backend URL for Android builds.
+- `325f9d7` (`v0.1.0-65`) — Sorted notes newest-first, removed duplicate buttons, replaced terminal drawer with Processing Modal.
+- `604f290` (`v0.1.0-64`) — Fixed note content loading, duplicate entries, and added custom toast/confirm dialogs (`ui.jsx`).
+
+---
+
+## [0.1.0-50 .. 0.1.0-63] - 2026-07-10 to 2026-07-17 — Admin Dashboard, Analytics & Limits
+- `0bc0041` .. `1ad6612` (`v0.1.0-55`..`62`) — Built Admin Dashboard (`AdminView.jsx` & `admin.js`) for user management, global settings, content control, and audit logging.
+- `16f4f6d` (`v0.1.0-52`) — Added Profile settings form and monthly 20-video usage limit enforcement.
+- `3f2c5b9` (`v0.1.0-51`) — Added interactive Visual Tech Tree Mind Map view with zoom/pan controls.
+- `bc20703` (`v0.1.0-50`) — Integrated Sentry error tracking and PostHog analytics.
+
+---
+
+## [0.1.0-31 .. 0.1.0-49 / v1.0.0-stable] - 2026-07-07 to 2026-07-09 — Serverless Vercel & Supabase Cloud Migration
+- `49cc59e` (`v1.0.0-stable`, `v0.1.0-49`) — Added `repairJson` and `parseRobustJson` helpers for Llama 8b / LLM JSON output resilience.
+- `b15ab6f` .. `5880875` (`v0.1.0-42`..`48`) — Implemented real-time streaming + keep-alive heartbeats, recursive batch processing, and fast YouTube fallback scraping to prevent 60s Vercel timeouts.
+- `5c8012a` .. `d9fdb58` (`v0.1.0-37`..`40`) — Added Vercel serverless compatibility (`vercel.json` v2, EROFS filesystem workarounds).
+- `1f301ac` (`v0.1.0-32`) — Replaced Python/`yt-dlp` pipeline with native JS ingestion (`backend/ingest.js`) and Supabase dual-write support.
+
+---
+
+## [0.1.0-1 .. 0.1.0-30] - 2026-07-02 to 2026-07-07 — MVP, Capacitor Android & Obsidian Vault
+- `23175b8` (`v0.1.0-25`) — Added double-click inline category renaming.
+- `61e2ddb` (`v0.1.0-24`) — Implemented minimalist Home dashboard with toggleable Ingest panel and Recent Processing list.
+- `f314a31` (`v0.1.0-20`) — Added Delete Note flow and mobile bottom navigation bar.
+- `9943ebd` (`v0.1.0-16`) — Added multi-user isolated Obsidian-compatible `vault/` folder structure.
+- `a1db736` — Added Capacitor Android project and GitHub Actions APK release pipeline.
+- `60a5dc7` / `a4e1b3d` — Added category moving, custom category creation, mass-rename, and tag editing.
+- `4822f94` — Added NVIDIA NIM (`Llama-3.1-70b-instruct`) LLM support alongside Google Gemini.
+- `a9160e9` / `5c6fb50` — Added Facebook Reels scraping via Apify.
+- `c501852` (2026-07-02) — Initial TreeMind AI MVP release with responsive UI and local thumbnail caching.
