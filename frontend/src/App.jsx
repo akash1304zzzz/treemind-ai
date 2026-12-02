@@ -2623,6 +2623,10 @@ export default function App() {
                   type="password"
                   className="url-input"
                   placeholder="Paste GEMINI_API_KEY (hidden)"
+                  autoComplete="off"
+                  spellCheck={false}
+                  onCopy={(e) => e.preventDefault()}
+                  onCut={(e) => e.preventDefault()}
                   value={geminiKey}
                   onChange={(e) => setGeminiKey(e.target.value)}
                 />
@@ -2634,6 +2638,10 @@ export default function App() {
                   type="password"
                   className="url-input"
                   placeholder="Paste NVIDIA_API_KEY (hidden)"
+                  autoComplete="off"
+                  spellCheck={false}
+                  onCopy={(e) => e.preventDefault()}
+                  onCut={(e) => e.preventDefault()}
                   value={nvidiaKey}
                   onChange={(e) => setNvidiaKey(e.target.value)}
                 />
@@ -2645,6 +2653,10 @@ export default function App() {
                   type="password"
                   className="url-input"
                   placeholder="Paste APIFY_TOKEN (hidden)"
+                  autoComplete="off"
+                  spellCheck={false}
+                  onCopy={(e) => e.preventDefault()}
+                  onCut={(e) => e.preventDefault()}
                   value={apifyToken}
                   onChange={(e) => setApifyToken(e.target.value)}
                 />

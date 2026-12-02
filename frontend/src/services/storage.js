@@ -867,9 +867,10 @@ export async function exportAllData() {
       })
     );
 
+    const SENSITIVE_SETTING_KEYS = new Set(['geminiKey', 'nvidiaKey', 'apifyToken', 'localPin']);
     const settings = {};
     for (const entry of settingsRecords || []) {
-      if (entry && entry.key) {
+      if (entry && entry.key && !SENSITIVE_SETTING_KEYS.has(entry.key)) {
         settings[entry.key] = entry.value;
       }
     }
