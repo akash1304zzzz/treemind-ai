@@ -295,8 +295,10 @@ Format the 'markdown' field exactly as follows based on depth:
 Return the response strictly inside the JSON schema.`;
 
   let responseJson = null;
-  try {
-    if (nvidiaKey) {
+  let lastLlmError = null;
+
+  if (nvidiaKey) {
+    try {
       const modelName = 'meta/llama-3.1-70b-instruct';
       logger(`[LLM] Calling NVIDIA NIM API (${modelName})...`);
       const res = await fetchWithRetry('https://integrate.api.nvidia.com/v1/chat/completions', {
@@ -324,9 +326,17 @@ Return the response strictly inside the JSON schema.`;
       const jsonMatch = rawContent.match(/```json\s*([\s\S]*?)\s*```/) || rawContent.match(/```\s*([\s\S]*?)\s*```/);
       const jsonString = jsonMatch ? jsonMatch[1].trim() : rawContent;
       responseJson = parseRobustJson(jsonString);
-    } else if (geminiKey) {
-      logger(`[LLM] Calling Gemini API (gemini-2.5-flash)...`);
-      const res = await fetchWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${geminiKey}`, {
+    } catch (e) {
+      lastLlmError = e;
+      logger(`[Warning] NVIDIA NIM failed (${e.message})${geminiKey ? ', falling back to Gemini API...' : ''}`);
+    }
+  }
+
+  if (!responseJson && geminiKey) {
+    try {
+      const geminiModel = 'gemini-3.5-flash-lite';
+      logger(`[LLM] Calling Gemini API (${geminiModel})...`);
+      const res = await fetchWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'
@@ -349,18 +359,21 @@ Return the response strictly inside the JSON schema.`;
           }
         })
       }, 3, 2000, logger);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        const errBody = await res.text();
+        throw new Error(`HTTP ${res.status}: ${errBody.slice(0, 200)}`);
+      }
       const data = await res.json();
-      responseJson = JSON.parse(data.candidates[0].content.parts[0].text);
+      responseJson = parseRobustJson(data.candidates[0].content.parts[0].text);
+    } catch (e) {
+      lastLlmError = e;
     }
-  } catch (e) {
-    logger(`[Error] LLM analysis failed: ${e.message}`);
-    return { success: false, error: `LLM analysis failed: ${e.message}` };
   }
 
   if (!responseJson) {
-    logger(`[Error] Empty response from LLM API.`);
-    return { success: false, error: 'Empty response from LLM API.' };
+    const errMsg = lastLlmError ? lastLlmError.message : 'Empty response from LLM API.';
+    logger(`[Error] LLM analysis failed: ${errMsg}`);
+    return { success: false, error: `LLM analysis failed: ${errMsg}` };
   }
 
   // ── 3. Parse note properties ──

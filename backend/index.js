@@ -223,13 +223,13 @@ Strict Constraint: You must ONLY answer questions based on the provided context 
   // 2. Fallback to Gemini
   if (!apiSuccess && effectiveGeminiKey) {
     try {
-      console.log('[Chat] Falling back to Gemini API (gemini-2.5-flash)...');
+      console.log('[Chat] Falling back to Gemini API (gemini-3.5-flash-lite)...');
       const contents = messages.map(msg => ({
         role: msg.role === 'model' ? 'model' : 'user',
         parts: [{ text: msg.content }]
       }));
 
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${effectiveGeminiKey}`, {
+      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(effectiveGeminiKey)}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json'
