@@ -1,7 +1,7 @@
 {
   "name": "treemindai-frontend",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,12 +10,14 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@capacitor-community/play-integrity": "^8.0.0",
     "@capacitor/android": "^8.4.1",
     "@capacitor/app": "^8.1.1",
     "@capacitor/cli": "^8.4.1",
     "@capacitor/core": "^8.4.1",
     "@capacitor/splash-screen": "^8.0.1",
     "@capacitor/status-bar": "^8.0.2",
+    "@capgo/native-purchases": "^8.11.2",
     "@mindlib-capacitor/send-intent": "^8.0.6",
     "@sentry/react": "^10.65.0",
     "fuse.js": "^7.4.2",

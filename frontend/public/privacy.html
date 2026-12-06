@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Privacy Policy — TreeMind AI</title>
+    <style>
+      :root { color-scheme: dark; }
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: #090812;
+        color: #e2e8f0;
+        line-height: 1.65;
+      }
+      main {
+        max-width: 780px;
+        margin: 0 auto;
+        padding: 40px 20px 64px;
+      }
+      h1 { font-size: 2rem; margin-bottom: 4px; color: #f8fafc; }
+      h2 { font-size: 1.2rem; margin-top: 28px; color: #c084fc; }
+      p, li { color: #cbd5e1; font-size: 0.96rem; }
+      .meta { color: #94a3b8; font-size: 0.88rem; margin-bottom: 28px; }
+      .card {
+        background: rgba(255, 255, 255, 0.03);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 12px;
+        padding: 16px 20px;
+        margin: 20px 0;
+      }
+      a { color: #a78bfa; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Privacy Policy</h1>
+      <p class="meta">TreeMind AI &bull; Effective Date: December 2, 2026</p>
+
+      <div class="card">
+        <strong>Summary:</strong> TreeMind AI is built with a local-first architecture. Your saved notes, folders,
+        thumbnails, chat histories, and optional device PIN are stored locally on your device. TreeMind AI does not
+        require an account and does not store your personal library in a central cloud database.
+      </div>
+
+      <h2>1. Information Stored Locally on Your Device</h2>
+      <ul>
+        <li><strong>Notes &amp; Media Cache:</strong> Generated summaries, tags, folder categories, queued links, thumbnails, and follow-up note chats are saved in your device's local IndexedDB storage.</li>
+        <li><strong>Preferences &amp; Optional PIN:</strong> Optional display name, platform preferences, optional self-hosted server URL, optional user-supplied API keys (BYOK), and an optional local device PIN remain on your device.</li>
+      </ul>
+
+      <h2>2. Data Transmitted for AI Processing</h2>
+      <p>When you submit a link to summarize or send a follow-up question in a note chat, the app sends only the data needed to complete that request over encrypted HTTPS to our stateless backend (<code>https://treemind-ai.vercel.app</code>):</p>
+      <ul>
+        <li><strong>URLs &amp; User Context:</strong> The link you submit, selected summary depth, existing folder names, and any optional note you write are forwarded to metadata scrapers (including Apify for supported social links) and AI language model providers (such as Google Gemini) to generate your summary.</li>
+        <li><strong>Stateless Handling:</strong> Our backend processes each extraction and chat request in memory and returns the result directly to your device without persisting your notes or URLs in a remote user database.</li>
+      </ul>
+
+      <h2>3. In-App Purchases &amp; Security Attestation</h2>
+      <ul>
+        <li><strong>Google Play Billing:</strong> All in-app credit pack and Unlimited Pass purchases on Android are processed directly by Google Play. We receive purchase verification tokens from Google Play solely to verify and grant your credits; we never receive your credit card or payment details.</li>
+        <li><strong>Google Play Integrity &amp; Rate Limiting:</strong> To prevent automated abuse of server-funded AI quotas, the Android app uses the Google Play Integrity API, and our backend uses temporary IP/session rate-limit counters.</li>
+      </ul>
+
+      <h2>4. Crash Reporting &amp; Product Telemetry</h2>
+      <p>If enabled in a release build, error diagnostics (Sentry) or anonymized usage events (PostHog) may collect technical crash traces, app version, and non-personal interaction events to improve stability. We do not sell user data to third parties.</p>
+
+      <h2>5. Data Deletion &amp; Control</h2>
+      <p>Because your library lives on your device, you have complete control over your data:</p>
+      <ul>
+        <li>You can export a JSON backup (sensitive keys and PINs are excluded) or delete individual notes at any time inside the app.</li>
+        <li>Clearing app data or uninstalling TreeMind AI permanently removes all locally stored notes, chats, and preferences from your device.</li>
+      </ul>
+
+      <h2>6. Children's Privacy</h2>
+      <p>TreeMind AI is not directed to children under 13 (or the applicable age of digital consent in your jurisdiction), and we do not knowingly collect personal information from children.</p>
+
+      <h2>7. Contact</h2>
+      <p>If you have questions about this Privacy Policy or data practices, please contact the developer via the support email listed on the TreeMind AI Google Play Store listing or visit <a href="/terms.html">Terms of Service</a>.</p>
+    </main>
+  </body>
+</html>

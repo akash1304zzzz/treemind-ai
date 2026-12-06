@@ -299,6 +299,8 @@ export async function saveNote(note) {
   const record = {
     ...note,
     id: note.id ?? generateId(),
+    url: typeof note.url === 'string' ? note.url : '',
+    sourceType: note.sourceType || (note.url ? undefined : 'note'),
     tags: Array.isArray(note.tags) ? note.tags : [],
     categoryPath: Array.isArray(note.categoryPath) ? note.categoryPath : [],
     dateProcessed: note.dateProcessed ?? new Date().toISOString(),
@@ -365,6 +367,54 @@ export async function updateNoteMetadata(id, { categoryPath, tags } = {}) {
           ? { categoryPath: Array.isArray(categoryPath) ? categoryPath : existing.categoryPath }
           : {}),
         ...(tags !== undefined ? { tags: Array.isArray(tags) ? tags : existing.tags } : {}),
+      };
+
+      await requestToPromise(store.put(updated));
+      return updated;
+    },
+    null
+  );
+}
+
+/**
+ * Update note content/fields (title, url, markdownContent, snippet, categoryPath, tags, sourceType).
+ * @param {string} id
+ * @param {object} updates
+ * @returns {Promise<object|null>}
+ */
+export async function updateNote(id, updates = {}) {
+  if (!id || !updates || typeof updates !== 'object') {
+    console.warn('[storage] updateNote called with invalid arguments');
+    return null;
+  }
+
+  return withStore(
+    STORES.NOTES,
+    'readwrite',
+    async (store) => {
+      const existing = await requestToPromise(store.get(id));
+      if (!existing) {
+        console.warn(`[storage] updateNote: note "${id}" not found.`);
+        return null;
+      }
+
+      const nextCategoryPath = updates.categoryPath !== undefined
+        ? (Array.isArray(updates.categoryPath) ? updates.categoryPath : existing.categoryPath)
+        : existing.categoryPath;
+      const nextTags = updates.tags !== undefined
+        ? (Array.isArray(updates.tags) ? updates.tags : existing.tags)
+        : existing.tags;
+
+      const updated = {
+        ...existing,
+        ...(updates.title !== undefined ? { title: String(updates.title).trim() || existing.title } : {}),
+        ...(updates.url !== undefined ? { url: String(updates.url).trim() } : {}),
+        ...(updates.markdownContent !== undefined ? { markdownContent: String(updates.markdownContent) } : {}),
+        ...(updates.snippet !== undefined ? { snippet: String(updates.snippet) } : {}),
+        ...(updates.sourceType !== undefined ? { sourceType: updates.sourceType } : {}),
+        categoryPath: nextCategoryPath,
+        tags: nextTags,
+        updatedAt: new Date().toISOString(),
       };
 
       await requestToPromise(store.put(updated));
@@ -518,7 +568,62 @@ export async function markQueueItemCompleted(id) {
       const updated = {
         ...existing,
         status: 'completed',
+        errorMsg: null,
         processedAt: new Date().toISOString(),
+      };
+      await requestToPromise(store.put(updated));
+      return updated;
+    },
+    null
+  );
+}
+
+/**
+ * Mark a queue item as failed with an error message so the user can retry it.
+ * @param {string} id
+ * @param {string} errorMsg
+ * @returns {Promise<object|null>}
+ */
+export async function markQueueItemFailed(id, errorMsg) {
+  if (!id) return null;
+
+  return withStore(
+    STORES.QUEUE,
+    'readwrite',
+    async (store) => {
+      const existing = await requestToPromise(store.get(id));
+      if (!existing) return null;
+      const updated = {
+        ...existing,
+        status: 'failed',
+        errorMsg: String(errorMsg || 'Extraction failed'),
+        failedAt: new Date().toISOString(),
+      };
+      await requestToPromise(store.put(updated));
+      return updated;
+    },
+    null
+  );
+}
+
+/**
+ * Reset a failed queue item back to pending for retry.
+ * @param {string} id
+ * @returns {Promise<object|null>}
+ */
+export async function retryQueueItem(id) {
+  if (!id) return null;
+
+  return withStore(
+    STORES.QUEUE,
+    'readwrite',
+    async (store) => {
+      const existing = await requestToPromise(store.get(id));
+      if (!existing) return null;
+      const updated = {
+        ...existing,
+        status: 'pending',
+        errorMsg: null,
       };
       await requestToPromise(store.put(updated));
       return updated;
@@ -867,7 +972,7 @@ export async function exportAllData() {
       })
     );
 
-    const SENSITIVE_SETTING_KEYS = new Set(['geminiKey', 'nvidiaKey', 'apifyToken', 'localPin']);
+    const SENSITIVE_SETTING_KEYS = new Set(['geminiKey', 'nvidiaKey', 'apifyToken', 'localPin', 'billingPassToken']);
     const settings = {};
     for (const entry of settingsRecords || []) {
       if (entry && entry.key && !SENSITIVE_SETTING_KEYS.has(entry.key)) {
@@ -933,6 +1038,7 @@ export async function importData(jsonData) {
         const record = {
           ...rest,
           id: rest.id ?? generateId(),
+          url: typeof rest.url === 'string' ? rest.url : '',
           tags: Array.isArray(rest.tags) ? rest.tags : [],
           categoryPath: Array.isArray(rest.categoryPath) ? rest.categoryPath : [],
           dateProcessed: rest.dateProcessed ?? new Date().toISOString(),

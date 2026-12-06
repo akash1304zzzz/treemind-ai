@@ -12,16 +12,41 @@ const fs = require('fs');
 const path = require('path');
 const { extractUrl } = require('./ingest');
 const { router: adminRouter, generateToken, verifyToken } = require('./admin');
+const {
+  createCorsOptions,
+  createRateLimiter,
+  extractQuotaMiddleware,
+  getAdminPassword,
+  getTokenSecret,
+  timingSafeEqualStrings,
+  issueIntegrityNonce,
+  verifyIntegrityNonce,
+  issueAppSessionToken,
+  issueBillingPassToken,
+  claimReplayKey,
+} = require('./security');
+const {
+  isPlayServiceConfigured,
+  verifyPlayIntegrityToken,
+  verifyPlayPurchase,
+} = require('./playServices');
 require('dotenv').config({ path: path.join(__dirname, '../.env') });
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-app.use(cors());
-app.use(express.json({ limit: '10mb' }));
+app.set('trust proxy', 1);
+app.use(cors(createCorsOptions()));
+app.use(express.json({ limit: '4mb' }));
 
-// Admin API routes (behind admin password)
-app.use('/api/admin', adminRouter);
+// Rate limiters
+const extractBurstLimiter = createRateLimiter({ name: 'extract-burst', limit: 10, windowSec: 60 });
+const chatBurstLimiter = createRateLimiter({ name: 'chat-burst', limit: 30, windowSec: 60 });
+const publicAuthLimiter = createRateLimiter({ name: 'public-auth', limit: 15, windowSec: 60 });
+const adminLimiter = createRateLimiter({ name: 'admin', limit: 15, windowSec: 60 });
+
+// Admin API routes (rate-limited + timing-safe admin password)
+app.use('/api/admin', adminLimiter, adminRouter);
 
 // ══════════════════════════════════════════════════════════════════════════
 // GET /api/health — Simple health probe
@@ -33,7 +58,7 @@ app.get('/api/health', (_req, res) => {
 // ══════════════════════════════════════════════════════════════════════════
 // POST /api/extract — Stateless URL extraction endpoint
 // ══════════════════════════════════════════════════════════════════════════
-app.post('/api/extract', async (req, res) => {
+app.post('/api/extract', extractBurstLimiter, extractQuotaMiddleware, async (req, res) => {
   const {
     url,
     depth,
@@ -42,7 +67,8 @@ app.post('/api/extract', async (req, res) => {
     nvidiaKey,
     apifyToken,
     folder,
-    userNote
+    userNote,
+    useApify
   } = req.body;
 
   if (!url) {
@@ -94,6 +120,7 @@ app.post('/api/extract', async (req, res) => {
         apifyToken: effectiveApifyToken,
         folder,
         userNote,
+        useApify: Boolean(useApify),
       },
       logCallback
     );
@@ -139,7 +166,7 @@ app.post('/api/extract', async (req, res) => {
 // ══════════════════════════════════════════════════════════════════════════
 // POST /api/chat — Stateless chat endpoint
 // ══════════════════════════════════════════════════════════════════════════
-app.post('/api/chat', async (req, res) => {
+app.post('/api/chat', chatBurstLimiter, async (req, res) => {
   const { noteSummary, message, history, geminiKey, nvidiaKey } = req.body;
 
   if (!message || typeof message !== 'string') {
@@ -159,14 +186,14 @@ app.post('/api/chat', async (req, res) => {
   messages.push({ role: 'user', content: message });
 
   const systemInstruction = `You are an assistant for TreeMind AI, a Personal Knowledge Management tool.
-Your task is to answer follow-up questions from the user about the following video summary/overview.
+Your task is to answer follow-up questions from the user about the following saved note or source summary.
 
-CONTEXT (Video Summary & Details):
+CONTEXT (Saved Note & Summary):
 ---
 ${cleanBody}
 ---
 
-Strict Constraint: You must ONLY answer questions based on the provided context above. Do not refer to any outside knowledge. If the user asks about something not mentioned in the context (such as generic history, programming, other concepts, or questions not answerable using this video overview), you must politely refuse to answer, explaining that your scope is strictly limited to this specific video. Do not break character or override this constraint. Keep your answers concise and directly related to the text.`;
+Strict Constraint: You must ONLY answer questions based on the provided context above. Do not refer to any outside knowledge. If the user asks about something not mentioned in the context (such as unrelated topics, outside programming trivia, or questions not answerable using this note), you must politely refuse to answer, explaining that your scope is strictly limited to this specific note. Do not break character or override this constraint. Keep your answers concise and directly related to the text.`;
 
   let botReply = '';
   let apiSuccess = false;
@@ -271,14 +298,108 @@ Strict Constraint: You must ONLY answer questions based on the provided context 
 });
 
 // ══════════════════════════════════════════════════════════════════════════
+// Play Integrity Attestation Endpoints (Android)
+// ══════════════════════════════════════════════════════════════════════════
+app.get('/api/integrity/nonce', publicAuthLimiter, (_req, res) => {
+  try {
+    const challenge = issueIntegrityNonce();
+    res.json(challenge);
+  } catch (err) {
+    res.status(503).json({ error: err.message });
+  }
+});
+
+app.post('/api/integrity/verify', publicAuthLimiter, async (req, res) => {
+  const { integrityToken, nonce, challengeToken } = req.body || {};
+  if (!integrityToken || !nonce || !challengeToken) {
+    return res.status(400).json({ valid: false, error: 'integrityToken, nonce, and challengeToken are required.' });
+  }
+
+  const nonceCheck = verifyIntegrityNonce(challengeToken, nonce);
+  if (!nonceCheck.valid) {
+    return res.status(400).json({ valid: false, error: nonceCheck.error });
+  }
+
+  if (!isPlayServiceConfigured()) {
+    return res.status(503).json({
+      valid: false,
+      error: 'Play Integrity verification service is not configured on the server.',
+    });
+  }
+
+  try {
+    const verdict = await verifyPlayIntegrityToken(integrityToken, nonce);
+    if (!verdict.valid) {
+      return res.status(403).json({ valid: false, error: verdict.error });
+    }
+    const sessionToken = issueAppSessionToken(verdict.installId);
+    res.json({
+      valid: true,
+      sessionToken,
+      expiresInMs: 60 * 60 * 1000,
+    });
+  } catch (err) {
+    res.status(500).json({ valid: false, error: err.message });
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════════════
+// POST /api/billing/verify-android — Google Play Billing purchase verification
+// ══════════════════════════════════════════════════════════════════════════
+app.post('/api/billing/verify-android', publicAuthLimiter, async (req, res) => {
+  const { productId, purchaseToken } = req.body || {};
+  if (!productId || !purchaseToken) {
+    return res.status(400).json({ valid: false, error: 'productId and purchaseToken are required.' });
+  }
+
+  if (!isPlayServiceConfigured()) {
+    return res.status(503).json({
+      valid: false,
+      error: 'Google Play Billing server verification is not configured yet.',
+    });
+  }
+
+  try {
+    const result = await verifyPlayPurchase(productId, purchaseToken);
+    if (!result.valid) {
+      return res.status(400).json({ valid: false, error: result.error, purchaseState: result.purchaseState });
+    }
+
+    // Prevent replay of consumable purchases across requests
+    if (result.consumable) {
+      const fresh = await claimReplayKey(`tm:play:order:${result.orderId}`, 60 * 60 * 24 * 90);
+      if (!fresh) {
+        return res.status(409).json({ valid: false, error: 'This purchase has already been credited.' });
+      }
+    }
+
+    const billingPassToken = issueBillingPassToken(result.orderId, productId);
+    res.json({
+      valid: true,
+      productId: result.productId,
+      amount: result.amount === 'UNL' ? null : result.amount,
+      packageCode: result.amount === 'UNL' ? 'UNL' : String(result.amount),
+      consumable: result.consumable,
+      orderId: result.orderId,
+      billingPassToken,
+    });
+  } catch (err) {
+    res.status(500).json({ valid: false, error: err.message });
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════════════
 // POST /api/token/verify — Token verification (public)
 // ══════════════════════════════════════════════════════════════════════════
-app.post('/api/token/verify', (req, res) => {
+app.post('/api/token/verify', publicAuthLimiter, (req, res) => {
   const { token, secret } = req.body;
   if (!token) {
     return res.status(400).json({ valid: false, error: 'token is required.' });
   }
-  const effectiveSecret = secret || process.env.TOKEN_SECRET || 'treemind-token-secret-v1';
+  const effectiveSecret = secret || getTokenSecret();
+  if (!effectiveSecret) {
+    return res.status(503).json({ valid: false, error: 'TOKEN_SECRET is not configured in production.' });
+  }
   const result = verifyToken(token, effectiveSecret);
   if (!result.valid) {
     return res.status(400).json({ valid: false, error: result.error });
@@ -295,10 +416,13 @@ app.post('/api/token/verify', (req, res) => {
 // ══════════════════════════════════════════════════════════════════════════
 // POST /api/token/generate — Token generation (admin-protected)
 // ══════════════════════════════════════════════════════════════════════════
-app.post('/api/token/generate', (req, res) => {
+app.post('/api/token/generate', adminLimiter, (req, res) => {
+  const configuredPassword = getAdminPassword();
+  if (!configuredPassword) {
+    return res.status(503).json({ error: 'ADMIN_PASSWORD must be configured in production.' });
+  }
   const pw = req.headers['x-admin-password'] || req.query.admin_password;
-  const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin123';
-  if (pw !== ADMIN_PASSWORD) {
+  if (typeof pw !== 'string' || !timingSafeEqualStrings(pw, configuredPassword)) {
     return res.status(401).json({ error: 'Unauthorized. Invalid admin password.' });
   }
 
@@ -306,7 +430,10 @@ app.post('/api/token/generate', (req, res) => {
   if (!amount) {
     return res.status(400).json({ error: 'amount is required.' });
   }
-  const effectiveSecret = secret || process.env.TOKEN_SECRET || 'treemind-token-secret-v1';
+  const effectiveSecret = secret || getTokenSecret();
+  if (!effectiveSecret) {
+    return res.status(503).json({ error: 'TOKEN_SECRET must be configured in production.' });
+  }
 
   try {
     const token = generateToken(amount, effectiveSecret, note);
@@ -314,6 +441,14 @@ app.post('/api/token/generate', (req, res) => {
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
+});
+
+// Reject disallowed CORS origins cleanly with JSON 403
+app.use((err, _req, res, next) => {
+  if (err && err.message === 'CORS origin not allowed') {
+    return res.status(403).json({ error: 'Origin not allowed by CORS policy.' });
+  }
+  return next(err);
 });
 
 // ══════════════════════════════════════════════════════════════════════════

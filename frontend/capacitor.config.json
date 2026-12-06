@@ -3,8 +3,8 @@
   "appName": "TreeMind AI",
   "webDir": "dist",
   "server": {
-    "androidScheme": "http",
-    "allowNavigation": ["*"]
+    "androidScheme": "https",
+    "allowNavigation": ["treemind-ai.vercel.app"]
   },
   "plugins": {
     "StatusBar": {

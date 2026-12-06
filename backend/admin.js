@@ -8,20 +8,29 @@
 
 const express = require('express');
 const crypto = require('crypto');
+const {
+  getAdminPassword,
+  getTokenSecret,
+  timingSafeEqualStrings,
+  hasUpstashConfig,
+} = require('./security');
+const { isPlayServiceConfigured } = require('./playServices');
 
 const router = express.Router();
-
-// ── Admin password (default: admin123; override with ADMIN_PASSWORD env) ──
-const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'admin123';
-const DEFAULT_TOKEN_SECRET = process.env.TOKEN_SECRET || 'treemind-token-secret-v1';
 
 // ── Valid token amounts ──
 const VALID_AMOUNTS = [20, 50, 100, 250, 'UNL'];
 
 // ── Middleware ──
 function adminMiddleware(req, res, next) {
+  const configuredPassword = getAdminPassword();
+  if (!configuredPassword) {
+    return res.status(503).json({
+      error: 'Admin access is disabled until a custom ADMIN_PASSWORD environment variable is configured.',
+    });
+  }
   const pw = req.headers['x-admin-password'] || req.query.admin_password;
-  if (pw === ADMIN_PASSWORD) {
+  if (typeof pw === 'string' && timingSafeEqualStrings(pw, configuredPassword)) {
     next();
   } else {
     res.status(401).json({ error: 'Unauthorized. Invalid admin password.' });
@@ -164,7 +173,10 @@ function verifyToken(tokenString, secret) {
 // 1. POST /generate-token — generate a single token
 router.post('/generate-token', (req, res) => {
   const { amount, secret, note } = req.body;
-  const effectiveSecret = secret || DEFAULT_TOKEN_SECRET;
+  const effectiveSecret = secret || getTokenSecret();
+  if (!effectiveSecret) {
+    return res.status(503).json({ error: 'TOKEN_SECRET environment variable must be configured in production.' });
+  }
   if (!amount) {
     return res.status(400).json({ error: 'amount is required.' });
   }
@@ -180,7 +192,10 @@ router.post('/generate-token', (req, res) => {
 // 2. POST /generate-batch — generate multiple tokens
 router.post('/generate-batch', (req, res) => {
   const { amount, count, secret, note } = req.body;
-  const effectiveSecret = secret || DEFAULT_TOKEN_SECRET;
+  const effectiveSecret = secret || getTokenSecret();
+  if (!effectiveSecret) {
+    return res.status(503).json({ error: 'TOKEN_SECRET environment variable must be configured in production.' });
+  }
   if (!amount || !count) {
     return res.status(400).json({ error: 'amount and count are required.' });
   }
@@ -200,7 +215,10 @@ router.post('/generate-batch', (req, res) => {
 // 3. POST /verify-token — verify a token
 router.post('/verify-token', (req, res) => {
   const { token, secret } = req.body;
-  const effectiveSecret = secret || DEFAULT_TOKEN_SECRET;
+  const effectiveSecret = secret || getTokenSecret();
+  if (!effectiveSecret) {
+    return res.status(503).json({ error: 'TOKEN_SECRET environment variable must be configured in production.' });
+  }
   if (!token) {
     return res.status(400).json({ error: 'token is required.' });
   }
@@ -220,14 +238,19 @@ router.post('/verify-token', (req, res) => {
 
 // 4. GET /diagnostics — API key status (without revealing keys)
 router.get('/diagnostics', (_req, res) => {
+  const adminPwd = getAdminPassword();
   res.json({
     geminiKey: process.env.GEMINI_API_KEY ? 'configured' : 'not configured',
     nvidiaKey: process.env.NVIDIA_API_KEY ? 'configured' : 'not configured',
     apifyToken: process.env.APIFY_TOKEN ? 'configured' : 'not configured',
     sentryDsn: process.env.SENTRY_DSN ? 'configured' : 'not configured',
-    adminPassword: ADMIN_PASSWORD !== 'admin123' ? 'custom' : 'default',
+    tokenSecret: getTokenSecret() ? 'configured' : 'not configured',
+    upstashRedis: hasUpstashConfig() ? 'configured' : 'in-memory fallback',
+    playServices: isPlayServiceConfigured() ? 'configured' : 'not configured',
+    playIntegrityRequired: process.env.REQUIRE_PLAY_INTEGRITY === 'true',
+    adminPassword: adminPwd && adminPwd !== 'admin123' ? 'custom' : 'default',
     serverTime: new Date().toISOString(),
   });
 });
 
-module.exports = { router, adminMiddleware, generateToken, verifyToken, ADMIN_PASSWORD };
+module.exports = { router, adminMiddleware, generateToken, verifyToken };

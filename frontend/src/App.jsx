@@ -8,6 +8,7 @@ import AdminView from './AdminView';
 import { useUI, AutoScrollConsole } from './ui.jsx';
 import * as db from './services/storage.js';
 import { parseToken, verifyToken } from './services/tokenService.js';
+import * as playBilling from './services/playBilling.js';
 import {
   Folder,
   FolderOpen,
@@ -38,13 +39,25 @@ import {
   Key,
   Download,
   Upload,
-  Trash2
+  Trash2,
+  ShoppingBag,
+  RotateCcw,
+  WifiOff,
+  AlertTriangle,
+  GitBranch,
+  Globe,
+  StickyNote,
+  Bookmark,
+  Save
 } from 'lucide-react';
 
 const API_BASE = ''; // Proxy-less since Vite serves from same domain in production, but we fallback to port 5000 in dev
 // Capacitor Android: app runs from local assets, needs explicit backend URL
 const isCapacitor = window.Capacitor !== undefined;
 const CLOUD_URL = 'https://treemind-ai.vercel.app';
+const WEB_APP_VERSION = 'v2.1.0 (Web)';
+const PRIVACY_URL = isCapacitor ? `${CLOUD_URL}/privacy.html` : '/privacy.html';
+const TERMS_URL = isCapacitor ? `${CLOUD_URL}/terms.html` : '/terms.html';
 
 function base64ToBlob(base64, type = 'image/jpeg') {
   if (!base64) return null;
@@ -57,6 +70,101 @@ function base64ToBlob(base64, type = 'image/jpeg') {
     console.warn('Failed to convert base64 to Blob:', e);
     return null;
   }
+}
+
+function detectSourceTypeFromUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return 'note';
+  const lower = rawUrl.toLowerCase();
+  if (lower.includes('youtube.com') || lower.includes('youtu.be')) return 'youtube';
+  if (lower.includes('facebook.com') || lower.includes('fb.watch') || lower.includes('fb.com')) return 'facebook';
+  if (lower.includes('instagram.com')) return 'instagram';
+  if (lower.includes('github.com')) return 'github';
+  if (/^https?:\/\//i.test(rawUrl.trim())) return 'web';
+  return 'note';
+}
+
+function getNoteSourceInfo(note) {
+  const type = note?.sourceType || detectSourceTypeFromUrl(note?.url || '');
+  switch (type) {
+    case 'youtube':
+      return { type, label: 'YouTube', color: '#ba1a1a', Icon: Play, linkLabel: 'Open Video' };
+    case 'facebook':
+      return { type, label: 'Facebook', color: '#006591', Icon: FileText, linkLabel: 'Open Post' };
+    case 'instagram':
+      return { type, label: 'Instagram', color: '#db2777', Icon: Camera, linkLabel: 'Open Post' };
+    case 'github':
+      return { type, label: 'GitHub', color: '#0f172a', Icon: GitBranch, linkLabel: 'Open Repo' };
+    case 'web':
+      return { type, label: 'Web', color: '#0284c7', Icon: Globe, linkLabel: 'Open Link' };
+    default:
+      return { type: 'note', label: 'Note', color: '#0ea5e9', Icon: StickyNote, linkLabel: 'Open Link' };
+  }
+}
+
+function extractBodyFromMarkdown(markdownContent = '') {
+  return String(markdownContent)
+    .replace(/^---[\s\S]*?---\n*/, '')
+    .replace(/<!-- CHAT_HISTORY_JSON:[\s\S]*?-->/g, '')
+    .trim();
+}
+
+function buildFrontmatter({ title, url, sourceType, dateFormatted, tags, categoryPath }) {
+  const safeTitle = String(title || 'Untitled Note').replace(/"/g, '\\"');
+  const lines = [
+    '---',
+    `title: "${safeTitle}"`,
+    ...(url ? [`source: ${url}`] : []),
+    `source_type: ${sourceType || 'note'}`,
+    `date_processed: ${dateFormatted}`,
+    `tags: ${JSON.stringify(tags || [])}`,
+    `category: "${(categoryPath || ['General']).join(' / ')}"`,
+    '---',
+    '',
+    '',
+  ];
+  return lines.join('\n');
+}
+
+function buildManualNoteRecord({ title, url = '', body = '', folder = '', tagsInput = '' }) {
+  const cleanUrl = url.trim();
+  const inferredTitle = title.trim() || (cleanUrl ? cleanUrl.replace(/^https?:\/\/(www\.)?/i, '').slice(0, 60) : 'Untitled Note');
+  const categoryPath = folder
+    ? folder.split('/').map(s => s.trim()).filter(Boolean).slice(0, 2)
+    : ['General'];
+  const finalPath = categoryPath.length > 0 ? categoryPath : ['General'];
+  const tags = tagsInput
+    ? tagsInput.split(',').map(t => t.trim()).filter(Boolean)
+    : [];
+  const sourceType = detectSourceTypeFromUrl(cleanUrl);
+  const dateFormatted = new Date().toISOString().replace('T', ' ').substring(0, 16);
+  const slug = inferredTitle.replace(/[^a-zA-Z0-9\s-]/g, '_').replace(/\s+/g, '_').replace(/^_+|_+$/g, '').toLowerCase() || 'note';
+  const noteId = `${slug}_${Math.floor(Date.now() / 1000)}_${Math.random().toString(36).slice(2, 6)}`;
+  const cleanBody = body.trim() || (cleanUrl ? `Saved reference link: [${cleanUrl}](${cleanUrl})` : '');
+  const snippetSource = cleanBody.replace(/[#*`>[\]]/g, '').replace(/\s+/g, ' ').trim();
+  const snippet = snippetSource ? snippetSource.slice(0, 150) + (snippetSource.length > 150 ? '...' : '') : cleanUrl || 'Personal note';
+  const markdownContent = buildFrontmatter({
+    title: inferredTitle,
+    url: cleanUrl,
+    sourceType,
+    dateFormatted,
+    tags,
+    categoryPath: finalPath,
+  }) + cleanBody;
+
+  return {
+    id: noteId,
+    title: inferredTitle,
+    url: cleanUrl,
+    sourceType,
+    tags,
+    categoryPath: finalPath,
+    snippet,
+    dateProcessed: dateFormatted,
+    markdownContent,
+    thumbnailUrl: '',
+    displayUrl: '',
+    filePath: `local/${finalPath.join('/')}/${noteId}.md`,
+  };
 }
 
 // ── Admin Login Form (standalone page component) ──
@@ -124,7 +232,6 @@ export default function App() {
   
   // Profile & Credit Balance State
   const [profileName, setProfileName] = useState(() => localStorage.getItem('tm_profile_name') || '');
-  const [profileEmail, setProfileEmail] = useState(() => localStorage.getItem('tm_profile_email') || '');
   const [profilePlatforms, setProfilePlatforms] = useState(() => {
     try {
       const saved = localStorage.getItem('tm_profile_platforms');
@@ -146,6 +253,14 @@ export default function App() {
   });
   const [redeemCode, setRedeemCode] = useState('');
   const [redeemingToken, setRedeemingToken] = useState(false);
+  const [storeProducts, setStoreProducts] = useState(() =>
+    playBilling.PLAY_PRODUCTS.map((p) => ({ ...p, priceString: p.fallbackPrice, storeLoaded: false }))
+  );
+  const [purchasingSku, setPurchasingSku] = useState('');
+  const [restoringPurchases, setRestoringPurchases] = useState(false);
+  const [showPromoCode, setShowPromoCode] = useState(false);
+  const [showAdvancedSettings, setShowAdvancedSettings] = useState(false);
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const importInputRef = useRef(null);
   
   // URL Input State
@@ -193,6 +308,27 @@ export default function App() {
   const [deletingNote, setDeletingNote] = useState(false);
   const [mobileTab, setMobileTab] = useState('home'); // 'home', 'folders', 'queue', 'profile'
   const [showIngestForm, setShowIngestForm] = useState(false);
+  const [showNoteComposer, setShowNoteComposer] = useState(false);
+  const [useApifyForWeb, setUseApifyForWeb] = useState(false);
+  const [ingestFolder, setIngestFolder] = useState('');
+  const [newIngestFolder, setNewIngestFolder] = useState('');
+
+  // Manual Note Composer State
+  const [noteTitle, setNoteTitle] = useState('');
+  const [noteUrl, setNoteUrl] = useState('');
+  const [noteBody, setNoteBody] = useState('');
+  const [noteFolder, setNoteFolder] = useState('');
+  const [newNoteFolder, setNewNoteFolder] = useState('');
+  const [noteTags, setNoteTags] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
+
+  // In-place Note Content Editor State (inside Note Modal)
+  const [isEditingContent, setIsEditingContent] = useState(false);
+  const [editNoteTitle, setEditNoteTitle] = useState('');
+  const [editNoteUrl, setEditNoteUrl] = useState('');
+  const [editNoteBody, setEditNoteBody] = useState('');
+  const [savingNoteContent, setSavingNoteContent] = useState(false);
+
   const [showShareModal, setShowShareModal] = useState(false);
   const [shareFolder, setShareFolder] = useState(''); // "" = Auto
   const [newShareFolder, setNewShareFolder] = useState('');
@@ -201,7 +337,7 @@ export default function App() {
   const [showAllNotes, setShowAllNotes] = useState(false);
   const [editingCategoryPath, setEditingCategoryPath] = useState(null); // e.g. [root] or [root, sub]
   const [renameInputValue, setRenameInputValue] = useState('');
-  const [appVersion, setAppVersion] = useState('');
+  const [appVersion, setAppVersion] = useState(() => (isCapacitor ? '' : WEB_APP_VERSION));
   
   const lastIntentUrlRef = useRef('');
   const thumbnailObjectUrlsRef = useRef(new Map());
@@ -210,10 +346,46 @@ export default function App() {
   const [isFolderSelectorOpen, setIsFolderSelectorOpen] = useState(false);
   const [expandedFolders, setExpandedFolders] = useState({});
 
-  // Admin Dashboard State — page-based routing (no router needed)
+  // Admin Dashboard State — web-only route (#admin or ?admin=1), never shown in consumer Android UI
   // 'app' = normal local-first app, 'admin-login' = admin password page, 'admin' = admin dashboard
-  const [viewMode, setViewMode] = useState('app');
+  const [viewMode, setViewMode] = useState(() => {
+    if (!isCapacitor && typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (window.location.hash === '#admin' || params.get('admin') === '1') {
+        return 'admin-login';
+      }
+    }
+    return 'app';
+  });
   const [adminPassword, setAdminPassword] = useState('');
+
+  // Network connectivity status + web hash admin listener
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+
+    const onHashChange = () => {
+      if (!isCapacitor && window.location.hash === '#admin') {
+        setViewMode((prev) => (prev === 'admin' ? 'admin' : 'admin-login'));
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('hashchange', onHashChange);
+    };
+  }, []);
+
+  // Load Google Play Billing products on Android
+  useEffect(() => {
+    if (isCapacitor) {
+      playBilling.fetchStoreProducts().then(setStoreProducts).catch(() => {});
+    }
+  }, []);
 
   // Listen for Android Share Intents (e.g. from Instagram/YouTube)
   useEffect(() => {
@@ -276,7 +448,6 @@ export default function App() {
           localStorage.setItem('treemind_server_url', settings.serverUrl);
         }
         if (settings.profileName) setProfileName(settings.profileName);
-        if (settings.profileEmail) setProfileEmail(settings.profileEmail);
         if (settings.profilePlatforms) setProfilePlatforms(settings.profilePlatforms);
         if (settings.localPin) {
           setSavedLocalPin(settings.localPin);
@@ -335,6 +506,7 @@ export default function App() {
         queueData.map((q) => ({
           ...q,
           processed: q.status === 'completed',
+          failed: q.status === 'failed',
           addedTime: q.addedAt ? q.addedAt.replace('T', ' ').substring(0, 16) : '',
           processedTime: q.processedAt ? q.processedAt.replace('T', ' ').substring(0, 16) : '',
         }))
@@ -374,11 +546,13 @@ export default function App() {
         .replace(/<!-- CHAT_HISTORY_JSON:[\s\S]*?-->/g, '')
         .trim();
 
+      const secHeaders = await playBilling.getRequestSecurityHeaders(API_URL);
       const res = await fetch(`${API_URL}/api/chat`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Bypass-Tunnel-Reminder': 'true'
+          'Bypass-Tunnel-Reminder': 'true',
+          ...secHeaders,
         },
         body: JSON.stringify({
           noteSummary: cleanBody,
@@ -449,20 +623,24 @@ export default function App() {
       categoryPath: note.categoryPath 
     });
     
-    // Initialize metadata editor states
+    // Initialize metadata & content editor states
     setIsEditingMeta(false);
+    setIsEditingContent(false);
     setEditCategorySelect(note.categoryPath ? note.categoryPath.join(' / ') : 'General');
     setEditTagsInput(note.tags ? note.tags.join(', ') : '');
     setNewMainCategory('');
     setNewSubCategory('');
- 
+    setEditNoteTitle(note.title || '');
+    setEditNoteUrl(note.url || '');
+
     try {
       const freshNote = (await db.getNoteById(note.id)) || note;
       setSelectedNote(freshNote);
-      const text = freshNote.markdownContent || '';
-      const cleaned = text.replace(/^---[\s\S]*?---\n*/, '');
-      const cleanContent = cleaned.replace(/<!-- CHAT_HISTORY_JSON:[\s\S]*?-->/g, '').trim();
+      const cleanContent = extractBodyFromMarkdown(freshNote.markdownContent || '');
       setNoteContent(cleanContent);
+      setEditNoteTitle(freshNote.title || '');
+      setEditNoteUrl(freshNote.url || '');
+      setEditNoteBody(cleanContent);
     } catch (e) {
       setNoteContent('Error reading local note: ' + e.message);
     } finally {
@@ -472,7 +650,7 @@ export default function App() {
 
   // Add URL to local IndexedDB Queue
   const handleAddToQueue = async (e, folderOverride = null) => {
-    e.preventDefault();
+    if (e) e.preventDefault();
     if (!newUrl || isQueueing) return;
 
     const latestBalance = await db.getCreditBalance();
@@ -482,14 +660,19 @@ export default function App() {
       return;
     }
 
+    const resolvedFolder = folderOverride !== null
+      ? folderOverride
+      : (ingestFolder === '__create_new__' ? newIngestFolder.trim() : ingestFolder);
+
     setIsQueueing(true);
     try {
       const saved = await db.addToQueue({
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         url: newUrl.trim(),
         depth,
-        folder: folderOverride || '',
+        folder: resolvedFolder || '',
         userNote: shareUserNote || '',
+        useApify: Boolean(useApifyForWeb),
         addedAt: new Date().toISOString(),
         status: 'pending',
       });
@@ -510,18 +693,250 @@ export default function App() {
     }
   };
 
+  // Quick-save a URL (e.g. GitHub repo or article) directly as a local note without AI or credits
+  const handleQuickSaveUrl = async (folderOverride = null) => {
+    const trimmedUrl = newUrl.trim();
+    if (!trimmedUrl) {
+      toast('Please enter a URL to quick save.', 'error');
+      return;
+    }
+    try {
+      const parsed = new URL(trimmedUrl);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        toast('Only http:// and https:// URLs can be saved.', 'error');
+        return;
+      }
+    } catch {
+      toast('Please enter a valid URL (including https://).', 'error');
+      return;
+    }
+
+    const resolvedFolder = folderOverride !== null
+      ? folderOverride
+      : (ingestFolder === '__create_new__' ? newIngestFolder.trim() : ingestFolder);
+
+    setSavingNote(true);
+    try {
+      let defaultTitle = trimmedUrl.replace(/^https?:\/\/(www\.)?/i, '').replace(/\/$/, '');
+      if (trimmedUrl.toLowerCase().includes('github.com')) {
+        const ghParts = new URL(trimmedUrl).pathname.split('/').filter(Boolean);
+        if (ghParts.length >= 2) {
+          defaultTitle = `${ghParts[0]}/${ghParts[1]}`;
+        }
+      }
+
+      const body = shareUserNote.trim()
+        ? `${shareUserNote.trim()}\n\nReference: [${trimmedUrl}](${trimmedUrl})`
+        : `Saved link: [${trimmedUrl}](${trimmedUrl})`;
+
+      const noteRecord = buildManualNoteRecord({
+        title: defaultTitle,
+        url: trimmedUrl,
+        body,
+        folder: resolvedFolder || (trimmedUrl.toLowerCase().includes('github.com') ? 'Development / GitHub' : 'Bookmarks'),
+        tagsInput: trimmedUrl.toLowerCase().includes('github.com') ? 'github, repo' : 'bookmark',
+      });
+
+      const saved = await db.saveNote(noteRecord);
+      if (saved) {
+        toast('Saved link as note (0 credits used).', 'success');
+        setNewUrl('');
+        setShareUserNote('');
+        setIngestFolder('');
+        setNewIngestFolder('');
+        setShowIngestForm(false);
+        setShowShareModal(false);
+        await fetchData();
+      } else {
+        toast('Failed to save note locally.', 'error');
+      }
+    } catch (err) {
+      toast('Error saving note: ' + err.message, 'error');
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
+  // Save a standalone manual note (Write Note mode) directly to IndexedDB (0 credits)
+  const handleSaveManualNote = async (e) => {
+    e.preventDefault();
+    if (!noteTitle.trim() && !noteBody.trim() && !noteUrl.trim()) {
+      toast('Add a title, note content, or link before saving.', 'error');
+      return;
+    }
+
+    const cleanUrl = noteUrl.trim();
+    if (cleanUrl) {
+      try {
+        const parsed = new URL(cleanUrl);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          toast('Reference link must start with http:// or https://.', 'error');
+          return;
+        }
+      } catch {
+        toast('Reference link is not a valid URL (include https://).', 'error');
+        return;
+      }
+    }
+
+    const resolvedFolder = noteFolder === '__create_new__' ? newNoteFolder.trim() : noteFolder;
+    setSavingNote(true);
+    try {
+      const noteRecord = buildManualNoteRecord({
+        title: noteTitle,
+        url: cleanUrl,
+        body: noteBody,
+        folder: resolvedFolder,
+        tagsInput: noteTags,
+      });
+
+      const saved = await db.saveNote(noteRecord);
+      if (saved) {
+        toast('Note saved locally on device!', 'success');
+        setNoteTitle('');
+        setNoteUrl('');
+        setNoteBody('');
+        setNoteFolder('');
+        setNewNoteFolder('');
+        setNoteTags('');
+        setShowNoteComposer(false);
+        await fetchData();
+      } else {
+        toast('Failed to save note locally.', 'error');
+      }
+    } catch (err) {
+      toast('Error saving note: ' + err.message, 'error');
+    } finally {
+      setSavingNote(false);
+    }
+  };
+
+  // Save in-place edits to an existing note's title, link, and markdown body
+  const handleSaveNoteContent = async (e) => {
+    e.preventDefault();
+    if (!selectedNote) return;
+
+    const cleanTitle = editNoteTitle.trim() || selectedNote.title || 'Untitled Note';
+    const cleanUrl = editNoteUrl.trim();
+    if (cleanUrl) {
+      try {
+        const parsed = new URL(cleanUrl);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          toast('Source URL must start with http:// or https://.', 'error');
+          return;
+        }
+      } catch {
+        toast('Source URL must be a valid http(s) URL.', 'error');
+        return;
+      }
+    }
+
+    setSavingNoteContent(true);
+    try {
+      const nextSourceType = cleanUrl
+        ? (selectedNote.sourceType && selectedNote.sourceType !== 'note' ? selectedNote.sourceType : detectSourceTypeFromUrl(cleanUrl))
+        : 'note';
+      const dateFormatted = selectedNote.dateProcessed || new Date().toISOString().replace('T', ' ').substring(0, 16);
+      const nextMarkdown = buildFrontmatter({
+        title: cleanTitle,
+        url: cleanUrl,
+        sourceType: nextSourceType,
+        dateFormatted,
+        tags: selectedNote.tags || [],
+        categoryPath: selectedNote.categoryPath || ['General'],
+      }) + editNoteBody;
+
+      const snippetText = editNoteBody.replace(/[#*`>[\]]/g, '').replace(/\s+/g, ' ').trim();
+      const nextSnippet = snippetText ? snippetText.slice(0, 150) + (snippetText.length > 150 ? '...' : '') : (cleanUrl || selectedNote.snippet || '');
+
+      const updated = await db.updateNote(selectedNote.id, {
+        title: cleanTitle,
+        url: cleanUrl,
+        sourceType: nextSourceType,
+        markdownContent: nextMarkdown,
+        snippet: nextSnippet,
+      });
+
+      if (updated) {
+        setSelectedNote(updated);
+        setNoteContent(editNoteBody);
+        setIsEditingContent(false);
+        toast('Note changes saved locally.', 'success');
+        await fetchData();
+      } else {
+        toast('Failed to save note changes.', 'error');
+      }
+    } catch (err) {
+      toast('Error saving changes: ' + err.message, 'error');
+    } finally {
+      setSavingNoteContent(false);
+    }
+  };
+
   const handleRemoveQueueItem = async (id) => {
     await db.removeFromQueue(id);
     await fetchData();
     toast('Removed item from queue.', 'success');
   };
 
+  const handleRetryQueueItem = async (id) => {
+    await db.retryQueueItem(id);
+    await fetchData();
+    toast('Item moved back to pending queue.', 'info');
+  };
+
+  const handlePurchaseProduct = async (productId) => {
+    if (!isCapacitor) {
+      toast('In-app purchases are available in the Android app on Google Play.', 'info');
+      return;
+    }
+    setPurchasingSku(productId);
+    try {
+      const result = await playBilling.purchasePlayProduct(productId, API_URL);
+      await fetchData();
+      posthog.capture('iap_purchase_completed', { productId, amount: result.amount });
+      const label = result.amount === 'UNL' ? 'Unlimited Summaries Pass' : `${result.amount} summary credits`;
+      toast(`Purchase verified! Added ${label} to your device.`, 'success');
+    } catch (err) {
+      if (err?.code === 'USER_CANCELED') {
+        toast('Purchase canceled.', 'info');
+      } else {
+        toast(err?.message || 'Purchase failed. Please try again.', 'error');
+      }
+    } finally {
+      setPurchasingSku('');
+    }
+  };
+
+  const handleRestorePurchases = async () => {
+    if (!isCapacitor) return;
+    setRestoringPurchases(true);
+    try {
+      const { restoredCount } = await playBilling.restorePlayPurchases(API_URL);
+      await fetchData();
+      if (restoredCount > 0) {
+        toast(`Restored ${restoredCount} purchase${restoredCount > 1 ? 's' : ''}!`, 'success');
+      } else {
+        toast('No new active purchases found to restore.', 'info');
+      }
+    } catch (err) {
+      toast(err?.message || 'Could not restore purchases.', 'error');
+    } finally {
+      setRestoringPurchases(false);
+    }
+  };
+
   // Trigger Stateless Extraction for Pending Local Queue Items
   const triggerIngestion = async () => {
+    if (!isOnline) {
+      toast('You appear to be offline. Connect to the internet to summarize links.', 'error');
+      return;
+    }
+
     const balance = await db.getCreditBalance();
     setCreditBalance(balance);
     if (!balance.isUnlimited && balance.remaining <= 0) {
-      toast('No summary credits left! Redeem a package token in My Profile to continue.', 'error');
+      toast('No summary credits left! Upgrade or redeem a code in My Profile to continue.', 'error');
       setMobileTab('profile');
       return;
     }
@@ -549,13 +964,15 @@ export default function App() {
     let processedSuccess = 0;
 
     try {
+      const secHeaders = await playBilling.getRequestSecurityHeaders(API_URL);
+
       for (let idx = 0; idx < pendingItems.length; idx++) {
         const item = pendingItems[idx];
 
         const currentBalance = await db.getCreditBalance();
         if (!currentBalance.isUnlimited && currentBalance.remaining <= 0) {
           setConsoleLogs(prev => prev + `[Limit] Credit balance exhausted. Stopping queue.\n`);
-          toast('Credits exhausted! Redeem a package token in My Profile to process remaining items.', 'error');
+          toast('Credits exhausted! Get more credits in My Profile to process remaining items.', 'error');
           break;
         }
 
@@ -563,99 +980,110 @@ export default function App() {
           setConsoleLogs(prev => prev + `[Ingest] Processing next item (${idx + 1}/${pendingItems.length})...\n`);
         }
 
-        const res = await fetch(`${API_URL}/api/extract`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Bypass-Tunnel-Reminder': 'true'
-          },
-          body: JSON.stringify({
-            url: item.url,
-            depth: item.depth || 'Detailed Notes',
-            existingCategories: existingCats,
-            geminiKey: geminiKey || undefined,
-            nvidiaKey: nvidiaKey || undefined,
-            apifyToken: apifyToken || undefined,
-            folder: item.folder || undefined,
-            userNote: item.userNote || undefined,
-          })
-        });
+        try {
+          const res = await fetch(`${API_URL}/api/extract`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Bypass-Tunnel-Reminder': 'true',
+              ...secHeaders,
+            },
+            body: JSON.stringify({
+              url: item.url,
+              depth: item.depth || 'Detailed Notes',
+              existingCategories: existingCats,
+              geminiKey: geminiKey || undefined,
+              nvidiaKey: nvidiaKey || undefined,
+              apifyToken: apifyToken || undefined,
+              folder: item.folder || undefined,
+              userNote: item.userNote || undefined,
+              useApify: Boolean(item.useApify),
+            })
+          });
 
-        if (!res.ok) {
-          const errMsg = await res.text();
-          let parsedErr = errMsg;
-          try { parsedErr = JSON.parse(errMsg).error || errMsg; } catch (_) {}
-          throw new Error(parsedErr || `HTTP ${res.status}`);
-        }
+          if (!res.ok) {
+            const errMsg = await res.text();
+            let parsedErr = errMsg;
+            try { parsedErr = JSON.parse(errMsg).error || errMsg; } catch (_) {}
+            throw new Error(parsedErr || `HTTP ${res.status}`);
+          }
 
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let done = false;
-        let buffer = '';
-        let metadata = null;
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let done = false;
+          let buffer = '';
+          let metadata = null;
 
-        while (!done) {
-          const { value, done: doneReading } = await reader.read();
-          done = doneReading;
+          while (!done) {
+            const { value, done: doneReading } = await reader.read();
+            done = doneReading;
 
-          if (value) {
-            const textChunk = decoder.decode(value, { stream: !done });
-            buffer += textChunk;
+            if (value) {
+              const textChunk = decoder.decode(value, { stream: !done });
+              buffer += textChunk;
 
-            const lines = buffer.split('\n');
-            buffer = lines.pop();
+              const lines = buffer.split('\n');
+              buffer = lines.pop();
 
-            for (const line of lines) {
-              if (line.startsWith('__METADATA__:')) {
-                try {
-                  metadata = JSON.parse(line.substring(13));
-                } catch (e) {
-                  console.error('Failed to parse metadata:', e);
+              for (const line of lines) {
+                if (line.startsWith('__METADATA__:')) {
+                  try {
+                    metadata = JSON.parse(line.substring(13));
+                  } catch (e) {
+                    console.error('Failed to parse metadata:', e);
+                  }
+                } else if (line.trim()) {
+                  setConsoleLogs(prev => prev + line + '\n');
                 }
-              } else if (line.trim()) {
-                setConsoleLogs(prev => prev + line + '\n');
               }
             }
           }
-        }
 
-        if (buffer) {
-          if (buffer.startsWith('__METADATA__:')) {
-            try {
-              metadata = JSON.parse(buffer.substring(13));
-            } catch (e) {}
-          } else if (buffer.trim()) {
-            setConsoleLogs(prev => prev + buffer + '\n');
-          }
-        }
-
-        if (metadata && metadata.success && metadata.note) {
-          const extracted = metadata.note;
-          const thumbnailBlob = extracted.thumbnailBase64 ? base64ToBlob(extracted.thumbnailBase64) : null;
-          const { thumbnailBase64: _omit, ...restNote } = extracted;
-          const noteToSave = {
-            ...restNote,
-            thumbnailBlob,
-            thumbnailUrl: extracted.displayUrl || '',
-            filePath: `local/${(extracted.categoryPath || ['General']).join('/')}/${extracted.id}.md`,
-          };
-
-          await db.saveNote(noteToSave);
-          await db.useCredit();
-          await db.markQueueItemCompleted(item.id);
-          processedSuccess++;
-
-          const catPathStr = (extracted.categoryPath || []).join(' / ');
-          if (catPathStr && !existingCats.includes(catPathStr)) {
-            existingCats.push(catPathStr);
+          if (buffer) {
+            if (buffer.startsWith('__METADATA__:')) {
+              try {
+                metadata = JSON.parse(buffer.substring(13));
+              } catch (e) {}
+            } else if (buffer.trim()) {
+              setConsoleLogs(prev => prev + buffer + '\n');
+            }
           }
 
-          setConsoleLogs(prev => prev + `[Device] Saved "${extracted.title}" locally to IndexedDB.\n`);
+          if (metadata && metadata.success && metadata.note) {
+            const extracted = metadata.note;
+            const thumbnailBlob = extracted.thumbnailBase64 ? base64ToBlob(extracted.thumbnailBase64) : null;
+            const { thumbnailBase64: _omit, ...restNote } = extracted;
+            const noteToSave = {
+              ...restNote,
+              thumbnailBlob,
+              thumbnailUrl: extracted.displayUrl || '',
+              filePath: `local/${(extracted.categoryPath || ['General']).join('/')}/${extracted.id}.md`,
+            };
+
+            await db.saveNote(noteToSave);
+            await db.useCredit();
+            await db.markQueueItemCompleted(item.id);
+            processedSuccess++;
+
+            const catPathStr = (extracted.categoryPath || []).join(' / ');
+            if (catPathStr && !existingCats.includes(catPathStr)) {
+              existingCats.push(catPathStr);
+            }
+
+            setConsoleLogs(prev => prev + `[Device] Saved "${extracted.title}" locally to IndexedDB.\n`);
+            await fetchData();
+          } else {
+            const err = metadata ? metadata.error : 'Unknown extraction error (the server may have timed out — try again)';
+            await db.markQueueItemFailed(item.id, err);
+            setConsoleLogs(prev => prev + `[Error] Extraction failed: ${err}\n`);
+            toast(`Extraction failed: ${err}`, 'error');
+            await fetchData();
+          }
+        } catch (itemErr) {
+          await db.markQueueItemFailed(item.id, itemErr.message);
+          setConsoleLogs(prev => prev + `[Error] Item failed: ${itemErr.message}\n`);
+          toast(`Failed: ${itemErr.message}`, 'error');
           await fetchData();
-        } else {
-          const err = metadata ? metadata.error : 'Unknown extraction error (the server may have timed out — try again)';
-          setConsoleLogs(prev => prev + `[Error] Extraction failed: ${err}\n`);
-          toast(`Extraction failed: ${err}`, 'error');
         }
       }
 
@@ -955,7 +1383,7 @@ export default function App() {
   // Fuzzy Search Index with Fuse.js
   const fuse = useMemo(() => {
     return new Fuse(notes, {
-      keys: ['title', 'tags', 'snippet'],
+      keys: ['title', 'tags', 'snippet', 'url', 'markdownContent'],
       threshold: 0.3
     });
   }, [notes]);
@@ -1002,19 +1430,47 @@ export default function App() {
   // Render Markdown Helper
   const renderMarkdown = (md) => {
     if (!md) return null;
-    
-    // Simple custom regex markdown formatter
-    const formatted = md
+
+    const escaped = String(md)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+
+    const codeBlocks = [];
+    const withCodeTokens = escaped.replace(/```[^\n]*\n([\s\S]*?)```/g, (_, code) => {
+      const idx = codeBlocks.length;
+      codeBlocks.push(`<pre style="background:var(--bg-base); border:1px solid var(--border-color); padding:12px 14px; border-radius:6px; overflow-x:auto; font-family:monospace; font-size:0.86em; line-height:1.5; margin:12px 0; color:var(--text-primary);"><code>${code.trimEnd()}</code></pre>`);
+      return `__CODE_BLOCK_${idx}__`;
+    });
+
+    const linkTokens = [];
+    const withLinkTokens = withCodeTokens.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, href) => {
+      const idx = linkTokens.length;
+      linkTokens.push(`<a href="${href}" target="_blank" rel="noopener noreferrer" style="color:var(--accent-primary); text-decoration:underline; word-break:break-word;">${label}</a>`);
+      return `__LINK_TOKEN_${idx}__`;
+    });
+
+    const withAutoLinks = withLinkTokens.replace(/(https?:\/\/[^\s<)]+)/g, (href) => {
+      const idx = linkTokens.length;
+      linkTokens.push(`<a href="${href}" target="_blank" rel="noopener noreferrer" style="color:var(--accent-primary); text-decoration:underline; word-break:break-word;">${href}</a>`);
+      return `__LINK_TOKEN_${idx}__`;
+    });
+
+    let formatted = withAutoLinks
       .replace(/^### (.*$)/gim, '<h3 style="color:var(--text-primary); margin:16px 0 8px 0; font-size:1.15rem; font-weight:600;">$1</h3>')
       .replace(/^## (.*$)/gim, '<h2 style="color:var(--text-primary); border-bottom:1px solid var(--border-color); padding-bottom:6px; margin:24px 0 12px 0; font-size:1.35rem; font-weight:600;">$1</h2>')
       .replace(/^# (.*$)/gim, '<h1 style="color:var(--text-primary); margin:28px 0 14px 0; font-size:1.6rem; font-weight:700;">$1</h1>')
       .replace(/\*\*(.*?)\*\*/g, '<strong style="color:var(--accent-primary); font-weight:600;">$1</strong>')
       .replace(/\*(.*?)\*/g, '<em style="color:var(--text-secondary);">$1</em>')
-      .replace(/`(.*?)`/g, '<code style="background:var(--bg-base); padding:2px 6px; border-radius:4px; font-family:monospace; font-size:0.9em; color:var(--accent-primary);">$1</code>')
+      .replace(/`([^`]+)`/g, '<code style="background:var(--bg-base); padding:2px 6px; border-radius:4px; font-family:monospace; font-size:0.9em; color:var(--accent-primary);">$1</code>')
       .replace(/^\s*-\s*\[\s*\]\s*(.*$)/gim, '<li style="list-style-type:none; margin-left:0; margin-bottom:6px;">⬜ $1</li>')
       .replace(/^\s*-\s*\[\s*[xX]\s*\]\s*(.*$)/gim, '<li style="list-style-type:none; margin-left:0; margin-bottom:6px; color:#9ca3af; text-decoration:line-through;">✅ $1</li>')
       .replace(/^\s*-\s*(.*$)/gim, '<li style="margin-left:18px; margin-bottom:6px;">$1</li>')
       .replace(/\n/g, '<br />');
+
+    formatted = formatted
+      .replace(/__LINK_TOKEN_(\d+)__/g, (_, i) => linkTokens[Number(i)] || '')
+      .replace(/__CODE_BLOCK_(\d+)__/g, (_, i) => codeBlocks[Number(i)] || '');
 
     return (
       <div 
@@ -1025,6 +1481,7 @@ export default function App() {
   };
 
   const getYoutubeEmbed = (url) => {
+    if (!url || typeof url !== 'string') return null;
     let videoId = null;
     const regExp = /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|\&v=)([^#\&\?]*).*/;
     const match = url.match(regExp);
@@ -1113,17 +1570,6 @@ export default function App() {
               {pinError && <p style={{ color: '#ef4444', fontSize: 12, marginBottom: 16 }}>{pinError}</p>}
               <button type="submit" className="action-btn" style={{ width: '100%', justifyContent: 'center' }}>
                 Unlock Device Vault
-              </button>
-              <button
-                type="button"
-                onClick={(e) => { e.preventDefault(); setViewMode('admin-login'); }}
-                style={{
-                  background: 'none', border: 'none', cursor: 'pointer',
-                  color: 'var(--text-muted)', fontSize: 12, marginTop: 16,
-                  display: 'flex', alignItems: 'center', gap: 4, margin: '16px auto 0 auto'
-                }}
-              >
-                <Shield size={12} /> Admin Voucher Tool
               </button>
             </form>
           </div>
@@ -1279,29 +1725,65 @@ export default function App() {
               />
             </div>
 
-            <button 
-              className="action-btn"
-              disabled={isQueueing}
-              style={{
-                background: urlQueued ? '#16a34a' : 'var(--accent-primary)',
-                color: '#fff',
-                width: '100%',
-                padding: '16px',
-                justifyContent: 'center',
-                fontSize: 16,
-                fontWeight: 600,
-                marginTop: '12px'
-              }}
-              onClick={(e) => {
-                const finalFolder = shareFolder === '__create_new__' ? newShareFolder : shareFolder;
-                handleAddToQueue(e, finalFolder);
-                if (newUrl && !isQueueing) {
-                  setTimeout(() => setShowShareModal(false), 2000); // Close after queuing
-                }
-              }}
-            >
-              {urlQueued ? '✓ Added to Queue!' : isQueueing ? 'Queuing...' : 'Save & Ingest'}
-            </button>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', fontSize: 13, color: 'var(--text-secondary)' }}>
+              <input
+                type="checkbox"
+                checked={useApifyForWeb}
+                onChange={(e) => setUseApifyForWeb(e.target.checked)}
+                style={{ accentColor: 'var(--accent-primary)', width: 16, height: 16 }}
+              />
+              <span>Use Apify for generic web scraping (optional — off by default; GitHub &amp; standard pages don&apos;t need it)</span>
+            </label>
+
+            <div style={{ display: 'flex', gap: 10, marginTop: '12px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="action-btn"
+                disabled={savingNote || !newUrl.trim()}
+                style={{
+                  flex: 1,
+                  minWidth: 140,
+                  background: 'var(--bg-elevated)',
+                  color: 'var(--text-primary)',
+                  border: '1px solid var(--border-color)',
+                  padding: '14px',
+                  justifyContent: 'center',
+                  fontSize: 14,
+                  fontWeight: 600,
+                }}
+                onClick={() => {
+                  const finalFolder = shareFolder === '__create_new__' ? newShareFolder : shareFolder;
+                  handleQuickSaveUrl(finalFolder);
+                }}
+              >
+                <Bookmark size={16} />
+                <span>{savingNote ? 'Saving...' : 'Quick Save (No AI)'}</span>
+              </button>
+
+              <button 
+                className="action-btn"
+                disabled={isQueueing}
+                style={{
+                  flex: 1,
+                  minWidth: 160,
+                  background: urlQueued ? '#16a34a' : 'var(--accent-primary)',
+                  color: '#fff',
+                  padding: '14px',
+                  justifyContent: 'center',
+                  fontSize: 15,
+                  fontWeight: 600,
+                }}
+                onClick={(e) => {
+                  const finalFolder = shareFolder === '__create_new__' ? newShareFolder : shareFolder;
+                  handleAddToQueue(e, finalFolder);
+                  if (newUrl && !isQueueing) {
+                    setTimeout(() => setShowShareModal(false), 2000); // Close after queuing
+                  }
+                }}
+              >
+                {urlQueued ? '✓ Added to Queue!' : isQueueing ? 'Queuing...' : 'Save & Ingest'}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1524,6 +2006,24 @@ export default function App() {
 
       {/* Main Panel */}
       <main className={`main-dashboard ${mobileTab === 'folders' ? 'mobile-hide-main' : ''}`}>
+        {!isOnline && (
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            padding: '10px 16px',
+            marginBottom: '12px',
+            borderRadius: '10px',
+            background: 'rgba(245, 158, 11, 0.12)',
+            border: '1px solid rgba(245, 158, 11, 0.3)',
+            color: '#fbbf24',
+            fontSize: 12.5,
+            fontWeight: 500
+          }}>
+            <WifiOff size={15} />
+            <span>You are offline. Saved notes and thumbnails are still available on your device.</span>
+          </div>
+        )}
         {/* Header Search */}
         <header className="header-bar">
           <div>
@@ -1535,7 +2035,7 @@ export default function App() {
                 : 'Dashboard'}
             </h2>
             <p style={{ color: 'var(--text-muted)', fontSize: 12 }}>
-              {mobileTab === 'queue' ? `${queue.filter(q => !q.processed).length} pending items` :
+              {mobileTab === 'queue' ? `${queue.filter(q => !q.processed && !q.failed).length} pending items` :
                mobileTab === 'profile' ? `Device-Only Storage • ${creditBalance.isUnlimited ? 'Unlimited' : `${creditBalance.remaining} credits left`}` :
                `${notes.length} note${notes.length !== 1 ? 's' : ''} saved on device`}
             </p>
@@ -1577,36 +2077,61 @@ export default function App() {
             )}
           </div>
         </header>
-        {/* Minimalist Ingest Button & Form Drawer */}
+        {/* Minimalist Action Buttons & Drawers (Ingest Link / Write Note) */}
         {mobileTab === 'home' && (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', margin: '24px 0', width: '100%', boxSizing: 'border-box' }}>
-            {!showIngestForm ? (
-              <button 
-                onClick={() => setShowIngestForm(true)}
-                className="action-btn"
-                style={{
-                  background: 'var(--accent-primary)',
-                  color: '#fff',
-                  borderRadius: '24px',
-                  padding: '14px 32px',
-                  fontSize: '15px',
-                  fontWeight: 600,
-                  boxShadow: 'var(--shadow-md)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  border: 'none',
-                  cursor: 'pointer',
-                  transition: 'all var(--transition-fast)'
-                }}
-              >
-                <Plus size={18} />
-                <span>Ingest Link</span>
-              </button>
-            ) : (
+            {!showIngestForm && !showNoteComposer ? (
+              <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', justifyContent: 'center' }}>
+                <button 
+                  onClick={() => { setShowIngestForm(true); setShowNoteComposer(false); }}
+                  className="action-btn"
+                  style={{
+                    background: 'var(--accent-primary)',
+                    color: '#fff',
+                    borderRadius: '24px',
+                    padding: '14px 28px',
+                    fontSize: '15px',
+                    fontWeight: 600,
+                    boxShadow: 'var(--shadow-md)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    border: 'none',
+                    cursor: 'pointer',
+                    transition: 'all var(--transition-fast)'
+                  }}
+                >
+                  <Plus size={18} />
+                  <span>Ingest Link</span>
+                </button>
+
+                <button 
+                  onClick={() => { setShowNoteComposer(true); setShowIngestForm(false); }}
+                  className="action-btn"
+                  style={{
+                    background: '#0f172a',
+                    color: '#fff',
+                    borderRadius: '24px',
+                    padding: '14px 28px',
+                    fontSize: '15px',
+                    fontWeight: 600,
+                    boxShadow: 'var(--shadow-md)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    border: 'none',
+                    cursor: 'pointer',
+                    transition: 'all var(--transition-fast)'
+                  }}
+                >
+                  <StickyNote size={17} />
+                  <span>Write Note</span>
+                </button>
+              </div>
+            ) : showIngestForm ? (
               <section className="paste-container glass-panel" style={{ width: 'calc(100% - 80px)', margin: '0 40px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-                  <span style={{ fontSize: '13px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)' }}>Paste Source URL</span>
+                  <span style={{ fontSize: '13px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)' }}>Ingest or Quick Save URL</span>
                   <button
                     onClick={() => setShowIngestForm(false)}
                     style={{ background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer' }}
@@ -1615,14 +2140,15 @@ export default function App() {
                   </button>
                 </div>
                 <form onSubmit={handleAddToQueue} style={{ display: 'flex', width: '100%', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
-                  <div style={{ display: 'flex', width: '100%', gap: '12px', alignItems: 'center' }}>
+                  <div style={{ display: 'flex', width: '100%', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
                     <input
                       type="url"
                       className="url-input"
-                      placeholder="Paste Instagram Reel, YouTube, or Facebook Reel URL here..."
+                      placeholder="Paste YouTube, Instagram, Facebook, GitHub repo, or any webpage URL..."
                       value={newUrl}
                       onChange={(e) => setNewUrl(e.target.value)}
                       required
+                      style={{ minWidth: '220px' }}
                     />
                     <select
                       className="depth-select"
@@ -1633,24 +2159,73 @@ export default function App() {
                       <option value="Detailed Notes">Detailed Notes</option>
                       <option value="Fine-Grained Study">Fine-Grained Study</option>
                     </select>
+                    <select
+                      className="depth-select"
+                      value={ingestFolder}
+                      onChange={(e) => setIngestFolder(e.target.value)}
+                      title="Folder"
+                    >
+                      <option value="">Folder: Auto</option>
+                      {existingCategoryPaths.map(path => (
+                        <option key={path} value={path}>{path}</option>
+                      ))}
+                      <option value="__create_new__">+ New Folder</option>
+                    </select>
                   </div>
-                  
-                  <div style={{ display: 'flex', width: '100%', gap: '12px', alignItems: 'center', marginTop: '4px' }}>
+
+                  {ingestFolder === '__create_new__' && (
                     <input
                       type="text"
                       className="url-input"
-                      placeholder="Why are you saving this? (Optional - Helps AI summarize better)"
+                      placeholder="New folder path (e.g. Development / GitHub)"
+                      value={newIngestFolder}
+                      onChange={(e) => setNewIngestFolder(e.target.value)}
+                      style={{ width: '100%' }}
+                    />
+                  )}
+                  
+                  <div style={{ display: 'flex', width: '100%', gap: '10px', alignItems: 'center', marginTop: '4px', flexWrap: 'wrap' }}>
+                    <input
+                      type="text"
+                      className="url-input"
+                      placeholder="Optional note / context (saved with Quick Save or passed to AI)"
                       value={shareUserNote}
                       onChange={(e) => setShareUserNote(e.target.value)}
-                      style={{ background: 'rgba(0,0,0,0.1)' }}
+                      style={{ minWidth: '220px' }}
                     />
+                    <button
+                      type="button"
+                      className="action-btn"
+                      disabled={savingNote || !newUrl.trim()}
+                      onClick={() => handleQuickSaveUrl(null)}
+                      title="Save link & note immediately without AI or credits"
+                      style={{
+                        background: 'var(--bg-base)',
+                        color: 'var(--text-primary)',
+                        border: '1px solid var(--border-color)',
+                        padding: '12px 16px',
+                      }}
+                    >
+                      <Bookmark size={14} />
+                      <span>{savingNote ? 'Saving...' : 'Quick Save (No AI)'}</span>
+                    </button>
                     <button type="submit" className="action-btn" disabled={isQueueing}
-                      style={{ minWidth: '140px', background: urlQueued ? '#16a34a' : 'var(--accent-primary)', color: '#fff', transition: 'background 0.3s', opacity: isQueueing ? 0.6 : 1 }}>
+                      style={{ minWidth: '140px', justifyContent: 'center', background: urlQueued ? '#16a34a' : 'var(--accent-primary)', color: '#fff', transition: 'background 0.3s', opacity: isQueueing ? 0.6 : 1 }}>
                       {urlQueued ? '✓ Queued!' : isQueueing ? 'Queuing...' : 'Add to Queue'}
                     </button>
                   </div>
                 </form>
-                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', gap: '12px', flexWrap: 'wrap', paddingTop: '4px' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12.5px', color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={useApifyForWeb}
+                      onChange={(e) => setUseApifyForWeb(e.target.checked)}
+                      style={{ accentColor: 'var(--accent-primary)', width: '15px', height: '15px' }}
+                    />
+                    <span>Use Apify for generic web scraping (optional — GitHub &amp; standard pages work without it)</span>
+                  </label>
                   <button
                     type="button"
                     className="action-btn"
@@ -1670,6 +2245,97 @@ export default function App() {
                   </button>
                 </div>
               </section>
+            ) : (
+              <section className="paste-container glass-panel" style={{ width: 'calc(100% - 80px)', margin: '0 40px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+                  <span style={{ fontSize: '13px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <StickyNote size={14} /> Write New Note (No AI • 0 Credits)
+                  </span>
+                  <button
+                    onClick={() => setShowNoteComposer(false)}
+                    style={{ background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer' }}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+
+                <form onSubmit={handleSaveManualNote} style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: '12px' }}>
+                  <div style={{ display: 'flex', width: '100%', gap: '12px', flexWrap: 'wrap' }}>
+                    <input
+                      type="text"
+                      className="url-input"
+                      placeholder="Note title (e.g. Useful GitHub Repos, Architecture Notes)..."
+                      value={noteTitle}
+                      onChange={(e) => setNoteTitle(e.target.value)}
+                      style={{ flex: 1.5, minWidth: '220px' }}
+                    />
+                    <select
+                      className="depth-select"
+                      value={noteFolder}
+                      onChange={(e) => setNoteFolder(e.target.value)}
+                    >
+                      <option value="">Folder: General</option>
+                      {existingCategoryPaths.map(path => (
+                        <option key={path} value={path}>{path}</option>
+                      ))}
+                      <option value="__create_new__">+ Create New Folder</option>
+                    </select>
+                  </div>
+
+                  {noteFolder === '__create_new__' && (
+                    <input
+                      type="text"
+                      className="url-input"
+                      placeholder="New folder path (e.g. Development / GitHub)"
+                      value={newNoteFolder}
+                      onChange={(e) => setNewNoteFolder(e.target.value)}
+                      style={{ width: '100%' }}
+                    />
+                  )}
+
+                  <div style={{ display: 'flex', width: '100%', gap: '12px', flexWrap: 'wrap' }}>
+                    <input
+                      type="url"
+                      className="url-input"
+                      placeholder="Optional link (e.g. https://github.com/owner/repo)"
+                      value={noteUrl}
+                      onChange={(e) => setNoteUrl(e.target.value)}
+                      style={{ flex: 1.4, minWidth: '220px' }}
+                    />
+                    <input
+                      type="text"
+                      className="url-input"
+                      placeholder="Tags (comma-separated, e.g. github, react)"
+                      value={noteTags}
+                      onChange={(e) => setNoteTags(e.target.value)}
+                      style={{ flex: 1, minWidth: '180px' }}
+                    />
+                  </div>
+
+                  <textarea
+                    className="url-input"
+                    placeholder="Write your note in Markdown... Supports # headings, - [ ] checklists, [links](url), and ```code``` blocks."
+                    value={noteBody}
+                    onChange={(e) => setNoteBody(e.target.value)}
+                    style={{ width: '100%', minHeight: '130px', resize: 'vertical', lineHeight: 1.55 }}
+                  />
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', gap: '12px', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                      Stored 100% locally on your device • Works offline • 0 credits
+                    </span>
+                    <button
+                      type="submit"
+                      className="action-btn"
+                      disabled={savingNote}
+                      style={{ background: '#0f172a', color: '#fff', padding: '10px 24px', borderRadius: '8px' }}
+                    >
+                      <Save size={14} />
+                      <span>{savingNote ? 'Saving...' : 'Save Note'}</span>
+                    </button>
+                  </div>
+                </form>
+              </section>
             )}
           </div>
         )}
@@ -1687,13 +2353,13 @@ export default function App() {
             
             {dashboardView === 'calendar' && !selectedDate ? (
               <div style={{ textAlign: 'center', color: 'var(--text-muted)', marginTop: '40px' }}>
-                Select a date on the calendar to view saved reels.
+                Select a date on the calendar to view saved notes.
               </div>
             ) : (searchQuery.trim().length > 0 || showAllNotes || dashboardView === 'calendar') ? (
               <>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
                   <h3 style={{ fontSize: '15px', fontWeight: 700 }}>
-                    {dashboardView === 'calendar' ? `Reels Saved on ${selectedDate}` : searchQuery ? `Search Results for "${searchQuery}"` : 'All Processing History'}
+                    {dashboardView === 'calendar' ? `Notes Saved on ${selectedDate}` : searchQuery ? `Search Results for "${searchQuery}"` : 'All Processing History'}
                   </h3>
                   {showAllNotes && !searchQuery && dashboardView !== 'calendar' && (
                     <button 
@@ -1717,14 +2383,13 @@ export default function App() {
                     <Folder size={48} style={{ strokeWidth: 1.2, color: 'var(--text-muted)', marginBottom: 16 }} />
                     <h3>No Notes Found</h3>
                     <p style={{ fontSize: 13, marginTop: 4, maxWidth: 320 }}>
-                      {searchQuery ? 'Try adjusting your search terms.' : 'Paste a video URL above and hit Queue Ingest.'}
+                      {searchQuery ? 'Try adjusting your search terms.' : 'Click "Ingest Link" or "Write Note" above to add your first note.'}
                     </p>
                   </div>
                 ) : (
                   <div className="grid-layout">
                     {calendarFilteredNotes.map((note) => {
-                      const isYoutube = note.url.includes('youtube.com') || note.url.includes('youtu.be') || note.url.includes('shorts');
-                      const isFacebook = note.url.includes('facebook.com') || note.url.includes('fb.watch') || note.url.includes('fb.com');
+                      const sourceInfo = getNoteSourceInfo(note);
                       return (
                         <div 
                           key={note.id} 
@@ -1734,8 +2399,9 @@ export default function App() {
                           <div className="clip-card-body" style={{ flexGrow: 1, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', padding: '24px' }}>
                             <div>
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '8px' }}>
-                                <span style={{ fontSize: 10, color: 'var(--accent-primary)', fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase' }}>
-                                  {isYoutube ? 'YouTube' : isFacebook ? 'Facebook' : 'Instagram'}
+                                <span style={{ fontSize: 10, color: sourceInfo.color, fontWeight: 700, letterSpacing: '0.05em', textTransform: 'uppercase', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                  <sourceInfo.Icon size={12} />
+                                  <span>{sourceInfo.label}</span>
                                 </span>
                                 <span className="clip-date" style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{note.dateProcessed}</span>
                               </div>
@@ -1779,17 +2445,28 @@ export default function App() {
                 <h3 style={{ fontSize: 11, fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)', letterSpacing: '0.08em', marginBottom: '16px', paddingLeft: '8px' }}>Recent Processing</h3>
                 <div style={{ display: 'flex', flexDirection: 'column', background: 'var(--bg-elevated)', borderRadius: '8px', border: '1px solid var(--border-color)', overflow: 'hidden', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.02)' }}>
                   {calendarFilteredNotes.length === 0 ? (
-                    <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)', fontSize: 13.5 }}>
-                      No notes processed yet. Paste a link above to start!
+                    <div style={{ padding: '28px 24px', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
+                      <div style={{ width: 44, height: 44, borderRadius: 12, background: 'rgba(139, 92, 246, 0.14)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--accent-primary)' }}>
+                        <Sparkles size={20} />
+                      </div>
+                      <div>
+                        <h4 style={{ fontSize: 15, fontWeight: 700, color: 'var(--text-primary)' }}>Welcome to TreeMind AI</h4>
+                        <p style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 6, maxWidth: 420, lineHeight: 1.5 }}>
+                          Turn YouTube videos, Reels, GitHub repos, web articles, and your own notes into organized knowledge stored privately on your device.
+                        </p>
+                      </div>
+                      <p style={{ fontSize: 12, color: 'var(--text-muted)', maxWidth: 400, lineHeight: 1.5 }}>
+                        {isCapacitor
+                          ? 'Tap "Ingest Link" or "Write Note" above, or share any link directly to TreeMind AI.'
+                          : 'Click "Ingest Link" to summarize a URL or "Write Note" to create a personal note or save GitHub links.'}
+                      </p>
                     </div>
                   ) : (
                     calendarFilteredNotes.slice(0, 3).map((note) => {
-                      const isYoutube = note.url.includes('youtube.com') || note.url.includes('youtu.be') || note.url.includes('shorts');
-                      const isFacebook = note.url.includes('facebook.com') || note.url.includes('fb.watch') || note.url.includes('fb.com');
-                      
-                      // Icons matching Stitch styles
-                      const iconColor = isYoutube ? '#ba1a1a' : isFacebook ? '#006591' : '#db2777';
-                      const IconComponent = isYoutube ? Play : isFacebook ? FileText : Camera;
+                      const sourceInfo = getNoteSourceInfo(note);
+                      const IconComponent = sourceInfo.Icon;
+                      const iconColor = sourceInfo.color;
+                      const isYoutube = sourceInfo.type === 'youtube';
                       
                       return (
                         <div 
@@ -1856,7 +2533,7 @@ export default function App() {
           <section className="content-area" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <h3 style={{ fontSize: 16, fontWeight: 700 }}>Processing Queue</h3>
-              {queue.filter(q => !q.processed).length > 0 && (
+              {queue.filter(q => !q.processed && !q.failed).length > 0 && (
                 <button
                   type="button"
                   className="action-btn"
@@ -1879,7 +2556,7 @@ export default function App() {
               <div className="glass-panel" style={{ padding: '20px', border: '1px solid rgba(14, 165, 233, 0.3)', background: 'var(--accent-glow)' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px' }}>
                   <RefreshCw className="animate-spin" size={18} color="var(--accent-primary)" />
-                  <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--accent-primary)' }}>Processing your video...</span>
+                  <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--accent-primary)' }}>Processing your link...</span>
                 </div>
                 {consoleLogs && (
                   <AutoScrollConsole text={consoleLogs} style={{ maxHeight: '140px', fontSize: 11 }} />
@@ -1889,13 +2566,13 @@ export default function App() {
 
             {/* Queue List Table */}
             <div className="glass-panel" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <h4 style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-secondary)' }}>Pending Items ({queue.filter(q => !q.processed).length})</h4>
+              <h4 style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-secondary)' }}>Pending Items ({queue.filter(q => !q.processed && !q.failed).length})</h4>
 
-              {queue.filter(q => !q.processed).length === 0 ? (
+              {queue.filter(q => !q.processed && !q.failed).length === 0 ? (
                 <p style={{ fontSize: 13, color: 'var(--text-muted)', fontStyle: 'italic', padding: '10px 0' }}>No pending URLs in the queue.</p>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  {queue.filter(q => !q.processed).map((item, idx) => (
+                  {queue.filter(q => !q.processed && !q.failed).map((item, idx) => (
                     <div key={item.id || idx} style={{ padding: '12px', background: 'var(--bg-base)', border: '1px solid var(--border-color)', borderRadius: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <p style={{ fontSize: 13, fontWeight: 600, textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap', color: 'var(--text-primary)' }}>{item.url}</p>
@@ -1917,6 +2594,44 @@ export default function App() {
                 </div>
               )}
             </div>
+
+            {queue.filter(q => q.failed).length > 0 && (
+              <div className="glass-panel" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '12px', border: '1px solid rgba(239, 68, 68, 0.25)' }}>
+                <h4 style={{ fontSize: 14, fontWeight: 600, color: '#f87171', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <AlertTriangle size={15} /> Failed Items ({queue.filter(q => q.failed).length})
+                </h4>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  {queue.filter(q => q.failed).map((item, idx) => (
+                    <div key={item.id || idx} style={{ padding: '12px', background: 'var(--bg-base)', border: '1px solid rgba(239, 68, 68, 0.2)', borderRadius: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <p style={{ fontSize: 13, fontWeight: 600, textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap', color: 'var(--text-primary)' }}>{item.url}</p>
+                        <p style={{ fontSize: 11, color: '#f87171', marginTop: 2 }}>{item.errorMsg || 'Extraction failed'}</p>
+                      </div>
+                      {item.id && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <button
+                            type="button"
+                            onClick={() => handleRetryQueueItem(item.id)}
+                            title="Retry item"
+                            style={{ background: 'rgba(139, 92, 246, 0.15)', border: '1px solid rgba(139, 92, 246, 0.3)', borderRadius: '6px', cursor: 'pointer', color: '#c084fc', padding: '5px 8px', display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600 }}
+                          >
+                            <RotateCcw size={12} /> Retry
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveQueueItem(item.id)}
+                            title="Remove from queue"
+                            style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#ef4444', padding: '4px' }}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="glass-panel" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <h4 style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-secondary)' }}>Recently Processed</h4>
@@ -1989,66 +2704,142 @@ export default function App() {
                   </div>
                   {creditBalance.remaining <= 0 && (
                     <p style={{ color: '#ef4444', fontSize: 12, marginTop: '8px', fontWeight: 500 }}>
-                      ⚠️ You have used all available summaries. Purchase a credit package and redeem your token below!
+                      ⚠️ You have used all available summaries. {isCapacitor ? 'Choose a credit pack below to continue!' : 'Redeem a promo code or add your own Gemini API key in Settings.'}
                     </p>
                   )}
                 </div>
               )}
             </div>
 
-            {/* Redeem Package Token Card */}
-            <div className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px', background: 'radial-gradient(ellipse at top right, rgba(139, 92, 246, 0.12), transparent)' }}>
-              <div>
-                <h4 style={{ fontSize: 15, fontWeight: 700, color: '#c084fc', display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <Key size={16} /> Redeem Package Code
-                </h4>
-                <p style={{ color: 'var(--text-secondary)', fontSize: 13, marginTop: 6, lineHeight: 1.5 }}>
-                  Bought a 50, 100, or Unlimited summary package on our website? Paste your token code below to unlock credits immediately on this device.
-                </p>
+            {/* Google Play Credit Packs (Android) */}
+            {isCapacitor && (
+              <div className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px', background: 'radial-gradient(ellipse at top right, rgba(139, 92, 246, 0.12), transparent)' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <div>
+                    <h4 style={{ fontSize: 15, fontWeight: 700, color: '#c084fc', display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <ShoppingBag size={16} /> Upgrade Summary Credits
+                    </h4>
+                    <p style={{ color: 'var(--text-secondary)', fontSize: 12, marginTop: 4 }}>
+                      Secure one-time packs via Google Play. Credits never expire.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="action-btn"
+                    onClick={handleRestorePurchases}
+                    disabled={restoringPurchases}
+                    style={{
+                      background: 'rgba(255,255,255,0.04)',
+                      border: '1px solid var(--border-color)',
+                      color: 'var(--text-secondary)',
+                      padding: '8px 12px',
+                      fontSize: 12,
+                      opacity: restoringPurchases ? 0.6 : 1,
+                    }}
+                  >
+                    <RotateCcw size={13} />
+                    <span>{restoringPurchases ? 'Checking...' : 'Restore Purchases'}</span>
+                  </button>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px' }}>
+                  {storeProducts.map((prod) => {
+                    const isBuying = purchasingSku === prod.id;
+                    const isOwnedUnlimited = prod.amount === 'UNL' && creditBalance.isUnlimited;
+                    return (
+                      <button
+                        key={prod.id}
+                        type="button"
+                        disabled={Boolean(purchasingSku) || isOwnedUnlimited}
+                        onClick={() => handlePurchaseProduct(prod.id)}
+                        style={{
+                          textAlign: 'left',
+                          padding: '14px',
+                          borderRadius: '12px',
+                          border: prod.badge ? '1px solid rgba(139, 92, 246, 0.45)' : '1px solid var(--border-color)',
+                          background: prod.badge ? 'rgba(139, 92, 246, 0.1)' : 'var(--bg-base)',
+                          cursor: Boolean(purchasingSku) || isOwnedUnlimited ? 'not-allowed' : 'pointer',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '6px',
+                          opacity: purchasingSku && !isBuying ? 0.55 : 1,
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+                          <span style={{ fontSize: 13.5, fontWeight: 700 }}>{prod.title}</span>
+                          {prod.badge && (
+                            <span style={{ fontSize: 10, fontWeight: 700, color: '#c084fc', background: 'rgba(139, 92, 246, 0.2)', padding: '2px 7px', borderRadius: 999 }}>
+                              {prod.badge}
+                            </span>
+                          )}
+                        </div>
+                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{prod.subtitle}</span>
+                        <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--accent-primary)', marginTop: 4 }}>
+                          {isOwnedUnlimited ? 'Unlocked ✓' : isBuying ? 'Processing...' : prod.priceString}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
+            )}
 
-              <form onSubmit={handleRedeemToken} style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                <input
-                  type="text"
-                  className="url-input"
-                  placeholder="TM-50-..."
-                  value={redeemCode}
-                  onChange={(e) => setRedeemCode(e.target.value)}
-                  style={{ flex: 1, minWidth: '180px', fontFamily: 'monospace' }}
-                />
-                <button
-                  type="submit"
-                  className="action-btn"
-                  disabled={redeemingToken || !redeemCode.trim()}
-                  style={{
-                    background: 'linear-gradient(90deg, #8b5cf6, #c084fc)',
-                    border: 'none',
-                    color: '#fff',
-                    padding: '12px 20px',
-                    fontWeight: 600,
-                    opacity: redeemingToken || !redeemCode.trim() ? 0.6 : 1
-                  }}
-                >
-                  {redeemingToken ? 'Verifying...' : 'Redeem Token'}
-                </button>
-              </form>
-
-              <button 
-                type="button" 
-                className="action-btn"
+            {/* Redeem Promo / Voucher Code Card (Collapsible on Android) */}
+            <div className="glass-panel" style={{ padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <button
+                type="button"
+                onClick={() => setShowPromoCode((prev) => !prev)}
                 style={{
-                  background: 'rgba(255,255,255,0.04)',
-                  border: '1px solid var(--border-color)',
+                  background: 'none',
+                  border: 'none',
+                  padding: 0,
+                  cursor: 'pointer',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  width: '100%',
                   color: 'var(--text-primary)',
-                  justifyContent: 'center',
-                  padding: '12px',
-                  fontWeight: 600
                 }}
-                onClick={() => window.open('https://treemind.ai', '_blank')}
               >
-                <ExternalLink size={14} style={{ marginRight: 6 }} />
-                Buy More Summary Packages on Website
+                <span style={{ fontSize: 14, fontWeight: 700, color: '#c084fc', display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Key size={15} /> {isCapacitor ? 'Have a Promo / Gift Code?' : 'Redeem Package Code'}
+                </span>
+                {isCapacitor ? (showPromoCode ? <ChevronUp size={16} color="var(--text-muted)" /> : <ChevronDown size={16} color="var(--text-muted)" />) : null}
               </button>
+
+              {(!isCapacitor || showPromoCode) && (
+                <>
+                  <p style={{ color: 'var(--text-secondary)', fontSize: 12.5, lineHeight: 1.5 }}>
+                    Enter a promotional or gift voucher code to unlock extra summaries on this device.
+                  </p>
+                  <form onSubmit={handleRedeemToken} style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                    <input
+                      type="text"
+                      className="url-input"
+                      placeholder="TM-50-..."
+                      value={redeemCode}
+                      onChange={(e) => setRedeemCode(e.target.value)}
+                      style={{ flex: 1, minWidth: '180px', fontFamily: 'monospace' }}
+                    />
+                    <button
+                      type="submit"
+                      className="action-btn"
+                      disabled={redeemingToken || !redeemCode.trim()}
+                      style={{
+                        background: 'linear-gradient(90deg, #8b5cf6, #c084fc)',
+                        border: 'none',
+                        color: '#fff',
+                        padding: '12px 20px',
+                        fontWeight: 600,
+                        opacity: redeemingToken || !redeemCode.trim() ? 0.6 : 1
+                      }}
+                    >
+                      {redeemingToken ? 'Verifying...' : 'Redeem Code'}
+                    </button>
+                  </form>
+                </>
+              )}
             </div>
 
             {/* Data Ownership & Local Backup Card */}
@@ -2093,11 +2884,9 @@ export default function App() {
                 onSubmit={async (e) => {
                   e.preventDefault();
                   localStorage.setItem('tm_profile_name', profileName);
-                  localStorage.setItem('tm_profile_email', profileEmail);
                   localStorage.setItem('tm_profile_platforms', JSON.stringify(profilePlatforms));
                   await Promise.all([
                     db.setSetting('profileName', profileName),
-                    db.setSetting('profileEmail', profileEmail),
                     db.setSetting('profilePlatforms', profilePlatforms),
                   ]);
                   setProfileSavedFlash(true);
@@ -2106,25 +2895,13 @@ export default function App() {
                 style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}
               >
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  <label style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Full Name</label>
+                  <label style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Display Name (Stored Only on This Device)</label>
                   <input 
                     type="text" 
                     className="url-input" 
-                    placeholder="Enter your name" 
+                    placeholder="Enter a display name (optional)" 
                     value={profileName} 
                     onChange={(e) => setProfileName(e.target.value)} 
-                    style={{ width: '100%', padding: '10px 12px' }}
-                  />
-                </div>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  <label style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Email Address</label>
-                  <input 
-                    type="email" 
-                    className="url-input" 
-                    placeholder="Enter your email" 
-                    value={profileEmail} 
-                    onChange={(e) => setProfileEmail(e.target.value)} 
                     style={{ width: '100%', padding: '10px 12px' }}
                   />
                 </div>
@@ -2190,23 +2967,7 @@ export default function App() {
                 onClick={() => setShowSettings(true)}
               >
                 <Settings size={16} style={{ marginRight: 8 }} />
-                Settings & Keys
-              </button>
-
-              <button 
-                className="action-btn"
-                style={{
-                  flex: 1,
-                  background: 'rgba(139, 92, 246, 0.08)',
-                  border: '1px solid rgba(139, 92, 246, 0.25)',
-                  color: '#c084fc',
-                  justifyContent: 'center',
-                  padding: '12px'
-                }}
-                onClick={() => setViewMode('admin-login')}
-              >
-                <Shield size={16} style={{ marginRight: 8 }} />
-                Admin Vouchers
+                Settings
               </button>
 
               <button 
@@ -2224,6 +2985,17 @@ export default function App() {
                 <Lock size={16} style={{ marginRight: 8 }} />
                 Lock Vault
               </button>
+            </div>
+
+            {/* Legal & Privacy Links */}
+            <div style={{ display: 'flex', justifyContent: 'center', gap: '16px', flexWrap: 'wrap', padding: '4px 0 12px 0', fontSize: 12, color: 'var(--text-muted)' }}>
+              <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--text-secondary)', textDecoration: 'underline' }}>
+                Privacy Policy
+              </a>
+              <span>•</span>
+              <a href={TERMS_URL} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--text-secondary)', textDecoration: 'underline' }}>
+                Terms of Service
+              </a>
             </div>
           </section>
         )}
@@ -2287,24 +3059,100 @@ export default function App() {
             <div className="modal-header">
               <div>
                 <span className="tag-badge" style={{ verticalAlign: 'middle', marginRight: '8px' }}>
-                  {selectedNote.categoryPath.join(' / ')}
+                  {(selectedNote.categoryPath || ['General']).join(' / ')}
                 </span>
                 <h2 style={{ display: 'inline-block', fontSize: 18, fontFamily: 'Outfit', fontWeight: 600, verticalAlign: 'middle' }}>
                   {selectedNote.title}
                 </h2>
               </div>
-              <button className="modal-close-btn" onClick={() => setSelectedNote(null)}>
-                <X size={20} />
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <button
+                  type="button"
+                  className="action-btn"
+                  style={{
+                    padding: '6px 12px',
+                    fontSize: '12px',
+                    background: isEditingContent ? 'var(--accent-primary)' : 'var(--bg-base)',
+                    color: isEditingContent ? '#fff' : 'var(--text-primary)',
+                    border: '1px solid var(--border-color)',
+                  }}
+                  onClick={() => {
+                    if (!isEditingContent) {
+                      setEditNoteTitle(selectedNote.title || '');
+                      setEditNoteUrl(selectedNote.url || '');
+                      setEditNoteBody(noteContent);
+                    }
+                    setIsEditingContent(!isEditingContent);
+                  }}
+                >
+                  <Edit2 size={13} />
+                  <span>{isEditingContent ? 'Cancel Edit' : 'Edit Note'}</span>
+                </button>
+                <button className="modal-close-btn" onClick={() => setSelectedNote(null)}>
+                  <X size={20} />
+                </button>
+              </div>
             </div>
 
             <div className="modal-content-split">
-              {/* Left Column: AI Markdown Summary */}
+              {/* Left Column: AI Markdown Summary or In-Place Note Editor */}
               <div className="modal-left-pane">
                 {loadingNote ? (
                   <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
                     <RefreshCw className="animate-spin" size={24} color="#8b5cf6" />
                   </div>
+                ) : isEditingContent ? (
+                  <form onSubmit={handleSaveNoteContent} style={{ display: 'flex', flexDirection: 'column', gap: '14px', height: '100%' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>Note Title</label>
+                      <input
+                        type="text"
+                        className="url-input"
+                        value={editNoteTitle}
+                        onChange={(e) => setEditNoteTitle(e.target.value)}
+                        required
+                      />
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>Source / Reference URL (Optional)</label>
+                      <input
+                        type="url"
+                        className="url-input"
+                        placeholder="https://github.com/..."
+                        value={editNoteUrl}
+                        onChange={(e) => setEditNoteUrl(e.target.value)}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', flex: 1 }}>
+                      <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>Markdown Content</label>
+                      <textarea
+                        className="url-input"
+                        value={editNoteBody}
+                        onChange={(e) => setEditNoteBody(e.target.value)}
+                        style={{ flex: 1, minHeight: '260px', resize: 'vertical', fontFamily: 'monospace', fontSize: '13px', lineHeight: 1.55 }}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                      <button
+                        type="button"
+                        className="action-btn"
+                        style={{ background: 'var(--bg-elevated)', color: 'var(--text-primary)', border: '1px solid var(--border-color)' }}
+                        onClick={() => setIsEditingContent(false)}
+                        disabled={savingNoteContent}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        className="action-btn"
+                        disabled={savingNoteContent}
+                        style={{ background: 'var(--accent-primary)', color: '#fff' }}
+                      >
+                        <Save size={14} />
+                        <span>{savingNoteContent ? 'Saving...' : 'Save Changes'}</span>
+                      </button>
+                    </div>
+                  </form>
                 ) : noteContent.startsWith('Failed to load') || noteContent.startsWith('Error reading') ? (
                   <div style={{
                     display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
@@ -2422,7 +3270,7 @@ export default function App() {
                         className={`view-toggle-btn ${chatTab === 'details' ? 'active' : ''}`}
                         style={{ flex: 1, padding: '8px', border: 'none', fontSize: '13px', fontWeight: 600 }}
                       >
-                        Video Details
+                        Source Details
                       </button>
                       <button
                         type="button"
@@ -2463,15 +3311,17 @@ export default function App() {
                           )}
 
                           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: 13 }}>
+                            {selectedNote.url && (
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                                <span style={{ color: 'var(--text-secondary)' }}>Source Link:</span>
+                                <a href={selectedNote.url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent-primary)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                  <span>{getNoteSourceInfo(selectedNote).linkLabel}</span>
+                                  <ExternalLink size={12} />
+                                </a>
+                              </div>
+                            )}
                             <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                              <span style={{ color: 'var(--text-secondary)' }}>Source Link:</span>
-                              <a href={selectedNote.url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--accent-primary)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                                <span>Open Video</span>
-                                <ExternalLink size={12} />
-                              </a>
-                            </div>
-                            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                              <span style={{ color: 'var(--text-secondary)' }}>Processed At:</span>
+                              <span style={{ color: 'var(--text-secondary)' }}>Saved At:</span>
                               <span style={{ color: 'var(--text-primary)' }}>{selectedNote.dateProcessed}</span>
                             </div>
                           </div>
@@ -2530,7 +3380,7 @@ export default function App() {
                       <div className="chat-container">
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
                           <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                            Scope: Only this video overview
+                            Scope: Only this note
                           </span>
                           <button
                             onClick={handleResetChat}
@@ -2544,7 +3394,7 @@ export default function App() {
                         <div className="chat-messages">
                           {chatMessages.length === 0 ? (
                             <div style={{ margin: 'auto', textAlign: 'center', color: 'var(--text-muted)', padding: '20px' }}>
-                              <p style={{ fontSize: '13px' }}>Ask follow-up questions about this video summary.</p>
+                              <p style={{ fontSize: '13px' }}>Ask follow-up questions about this note.</p>
                             </div>
                           ) : (
                             chatMessages.map((msg, index) => (
@@ -2568,7 +3418,7 @@ export default function App() {
                           <input
                             type="text"
                             className="chat-input"
-                            placeholder="Ask a question about this video..."
+                            placeholder="Ask a question about this note..."
                             value={chatInput}
                             onChange={(e) => setChatInput(e.target.value)}
                             disabled={sendingMessage}
@@ -2597,71 +3447,13 @@ export default function App() {
         <div className="modal-overlay" onClick={() => setShowSettings(false)}>
           <div className="modal-container glass-panel settings-modal" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h2 style={{ fontFamily: 'Outfit', fontSize: 18, fontWeight: 600 }}>Credentials Configuration</h2>
+              <h2 style={{ fontFamily: 'Outfit', fontSize: 18, fontWeight: 600 }}>App Settings</h2>
               <button className="modal-close-btn" onClick={() => setShowSettings(false)}>
                 <X size={18} />
               </button>
             </div>
 
             <form onSubmit={handleSaveSettings} style={{ display: 'flex', flexDirection: 'column', gap: '16px', marginTop: '12px' }}>
-              <div className="settings-field">
-                <label>Server URL (for mobile app)</label>
-                <input 
-                  type="url"
-                  className="url-input"
-                  placeholder="e.g. http://192.168.1.100:5000"
-                  value={serverUrl}
-                  onChange={(e) => setServerUrl(e.target.value)}
-                />
-                <span style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: '4px' }}>
-                  Set this to your PC's local IP if using the Android app
-                </span>
-              </div>
-              <div className="settings-field">
-                <label>Google Gemini API Key</label>
-                <input 
-                  type="password"
-                  className="url-input"
-                  placeholder="Paste GEMINI_API_KEY (hidden)"
-                  autoComplete="off"
-                  spellCheck={false}
-                  onCopy={(e) => e.preventDefault()}
-                  onCut={(e) => e.preventDefault()}
-                  value={geminiKey}
-                  onChange={(e) => setGeminiKey(e.target.value)}
-                />
-              </div>
-
-              <div className="settings-field">
-                <label>NVIDIA API Key</label>
-                <input 
-                  type="password"
-                  className="url-input"
-                  placeholder="Paste NVIDIA_API_KEY (hidden)"
-                  autoComplete="off"
-                  spellCheck={false}
-                  onCopy={(e) => e.preventDefault()}
-                  onCut={(e) => e.preventDefault()}
-                  value={nvidiaKey}
-                  onChange={(e) => setNvidiaKey(e.target.value)}
-                />
-              </div>
-
-              <div className="settings-field">
-                <label>Apify API Token</label>
-                <input 
-                  type="password"
-                  className="url-input"
-                  placeholder="Paste APIFY_TOKEN (hidden)"
-                  autoComplete="off"
-                  spellCheck={false}
-                  onCopy={(e) => e.preventDefault()}
-                  onCut={(e) => e.preventDefault()}
-                  value={apifyToken}
-                  onChange={(e) => setApifyToken(e.target.value)}
-                />
-              </div>
-
               <div className="settings-field">
                 <label>Local Device PIN (Optional)</label>
                 <div style={{ display: 'flex', gap: '8px' }}>
@@ -2691,6 +3483,104 @@ export default function App() {
                 </div>
               </div>
 
+              <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '12px' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedSettings((prev) => !prev)}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    padding: 0,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    width: '100%',
+                    color: 'var(--text-secondary)',
+                    fontSize: 13,
+                    fontWeight: 600,
+                  }}
+                >
+                  <span>Advanced: Self-Hosted / Bring Your Own Key (BYOK)</span>
+                  {showAdvancedSettings ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                </button>
+
+                {showAdvancedSettings && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', marginTop: '14px' }}>
+                    <div className="settings-field">
+                      <label>Custom Server URL (Optional)</label>
+                      <input 
+                        type="url"
+                        className="url-input"
+                        placeholder="Leave blank for default TreeMind Cloud"
+                        value={serverUrl}
+                        onChange={(e) => setServerUrl(e.target.value)}
+                      />
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: '4px' }}>
+                        Only needed if you self-host your own TreeMind extraction backend
+                      </span>
+                    </div>
+
+                    <div className="settings-field">
+                      <label>Google Gemini API Key (Optional BYOK)</label>
+                      <input 
+                        type="password"
+                        className="url-input"
+                        placeholder="Paste your GEMINI_API_KEY (hidden)"
+                        autoComplete="off"
+                        spellCheck={false}
+                        onCopy={(e) => e.preventDefault()}
+                        onCut={(e) => e.preventDefault()}
+                        value={geminiKey}
+                        onChange={(e) => setGeminiKey(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="settings-field">
+                      <label>NVIDIA API Key (Optional BYOK)</label>
+                      <input 
+                        type="password"
+                        className="url-input"
+                        placeholder="Paste your NVIDIA_API_KEY (hidden)"
+                        autoComplete="off"
+                        spellCheck={false}
+                        onCopy={(e) => e.preventDefault()}
+                        onCut={(e) => e.preventDefault()}
+                        value={nvidiaKey}
+                        onChange={(e) => setNvidiaKey(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="settings-field">
+                      <label>Apify API Token (Optional BYOK)</label>
+                      <input 
+                        type="password"
+                        className="url-input"
+                        placeholder="Paste your APIFY_TOKEN (hidden)"
+                        autoComplete="off"
+                        spellCheck={false}
+                        onCopy={(e) => e.preventDefault()}
+                        onCut={(e) => e.preventDefault()}
+                        value={apifyToken}
+                        onChange={(e) => setApifyToken(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--text-muted)', borderTop: '1px solid var(--border-color)', paddingTop: '12px' }}>
+                <span>{appVersion || WEB_APP_VERSION}</span>
+                <div style={{ display: 'flex', gap: '12px' }}>
+                  <a href={PRIVACY_URL} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--text-secondary)', textDecoration: 'underline' }}>
+                    Privacy
+                  </a>
+                  <a href={TERMS_URL} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--text-secondary)', textDecoration: 'underline' }}>
+                    Terms
+                  </a>
+                </div>
+              </div>
+
               {settingsStatus && (
                 <p style={{ 
                   color: settingsStatus.includes('success') ? '#10b981' : '#ef4444', 
@@ -2701,7 +3591,7 @@ export default function App() {
                 </p>
               )}
 
-              <button type="submit" className="action-btn" style={{ marginTop: '8px', justifyContent: 'center' }}>
+              <button type="submit" className="action-btn" style={{ marginTop: '4px', justifyContent: 'center' }}>
                 Save Settings
               </button>
             </form>

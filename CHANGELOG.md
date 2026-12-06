@@ -6,6 +6,23 @@ All notable changes, architectural pivots, features, and fixes for **TreeMind AI
 
 ---
 
+## [2.1.0] - 2026-12-02 — Public Release & Google Play Store Readiness
+
+### Google Play Billing & Compliance
+- **In-App Purchases (`frontend/src/services/playBilling.js`, `backend/playServices.js`)**: Integrated `@capgo/native-purchases` (`^8.11.2`) for one-time credit packs (`20`, `50`, `100`, `250`) and non-consumable `Unlimited Pass` (`treemind_unlimited`), with server-side purchase verification and replay protection via Google Play Developer API (`/api/billing/verify-android`) and **Restore Purchases** support.
+- **Play Policy Compliance**: Removed external web purchase CTA (`treemind.ai`) from the Android app, removed unused PII fields (`Email Address`), and added hosted [`privacy.html`](frontend/public/privacy.html) and [`terms.html`](frontend/public/terms.html) linked directly from Profile and Settings.
+
+### Security, Rate Limiting & Play Integrity
+- **Fail-Closed Production Secrets & CORS (`backend/security.js`, `backend/admin.js`, `backend/index.js`)**: Enforced non-default `ADMIN_PASSWORD`, `TOKEN_SECRET`, and `APP_SESSION_SECRET` in production with `crypto.timingSafeEqual` comparisons and restricted CORS origins.
+- **Play Integrity & Quota Protection**: Integrated `@capacitor-community/play-integrity` (`^8.0.0`) with `/api/integrity/nonce` and `/api/integrity/verify`, sliding-window rate limiting, and daily server-funded quota enforcement (with Upstash Redis support and BYOK bypass).
+- **SSRF Guard (`backend/ingest.js`)**: Validated external URLs and resolved DNS IPs to block localhost, private, and cloud-metadata addresses before scraping or downloading thumbnails.
+
+### Consumer UX & Android API 36 Release Build
+- **Consumer-Ready UI (`frontend/src/App.jsx`)**: Hid Admin UI from the Android app (web-only via `#admin` / `?admin=1`), tucked Server URL / BYOK keys inside an Advanced accordion, added offline banner, first-run welcome card, and per-item queue failure + Retry support.
+- **Android 16 (API 36) & Signed `.aab` CI (`frontend/android/`, `.github/workflows/build-android.yml`)**: Upgraded `compileSdkVersion`/`targetSdkVersion` to `36`, AGP to `8.9.1`, Gradle to `8.11.1`, enabled R8 minification + ProGuard rules, enforced `usesCleartextTraffic="false"`, `allowBackup="false"`, `androidScheme: "https"`, and added signed `.aab` bundle builds.
+
+---
+
 ## [2.0.0] - 2026-11-29 — Local-First Storage & Package Token Architecture
 
 ### Architecture & Storage Pivot
