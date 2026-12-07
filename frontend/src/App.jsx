@@ -9,6 +9,7 @@ import { useUI, AutoScrollConsole } from './ui.jsx';
 import * as db from './services/storage.js';
 import { parseToken, verifyToken } from './services/tokenService.js';
 import * as playBilling from './services/playBilling.js';
+import * as shareService from './services/shareNote.js';
 import {
   Folder,
   FolderOpen,
@@ -48,7 +49,10 @@ import {
   Globe,
   StickyNote,
   Bookmark,
-  Save
+  Save,
+  Share2,
+  Copy,
+  FileDown
 } from 'lucide-react';
 
 const API_BASE = ''; // Proxy-less since Vite serves from same domain in production, but we fallback to port 5000 in dev
@@ -330,6 +334,10 @@ export default function App() {
   const [savingNoteContent, setSavingNoteContent] = useState(false);
 
   const [showShareModal, setShowShareModal] = useState(false);
+  const [showNoteShareMenu, setShowNoteShareMenu] = useState(false);
+  const [shareIncludeChat, setShareIncludeChat] = useState(false);
+  const [sharedNoteView, setSharedNoteView] = useState(null);
+  const [savingSharedNote, setSavingSharedNote] = useState(false);
   const [shareFolder, setShareFolder] = useState(''); // "" = Auto
   const [newShareFolder, setNewShareFolder] = useState('');
   const [shareUserNote, setShareUserNote] = useState('');
@@ -370,8 +378,18 @@ export default function App() {
       if (!isCapacitor && window.location.hash === '#admin') {
         setViewMode((prev) => (prev === 'admin' ? 'admin' : 'admin-login'));
       }
+      if (window.location.hash.startsWith('#share=')) {
+        shareService.decodeSharePayload(window.location.hash).then((decoded) => {
+          if (decoded) setSharedNoteView(decoded);
+        });
+      }
     };
     window.addEventListener('hashchange', onHashChange);
+    if (typeof window !== 'undefined' && window.location.hash.startsWith('#share=')) {
+      shareService.decodeSharePayload(window.location.hash).then((decoded) => {
+        if (decoded) setSharedNoteView(decoded);
+      });
+    }
 
     return () => {
       window.removeEventListener('online', onOnline);
@@ -626,6 +644,8 @@ export default function App() {
     // Initialize metadata & content editor states
     setIsEditingMeta(false);
     setIsEditingContent(false);
+    setShowNoteShareMenu(false);
+    setShareIncludeChat(false);
     setEditCategorySelect(note.categoryPath ? note.categoryPath.join(' / ') : 'General');
     setEditTagsInput(note.tags ? note.tags.join(', ') : '');
     setNewMainCategory('');
@@ -1508,6 +1528,145 @@ export default function App() {
     return (
       <div className="lock-screen" style={{ color: 'var(--text-muted)' }}>
         <RefreshCw className="animate-spin" size={36} style={{ color: 'var(--accent-primary)' }} />
+      </div>
+    );
+  }
+
+  // ── Shared Note Public Reader View (#share=...) ──
+  if (sharedNoteView) {
+    const sharedSourceInfo = getNoteSourceInfo(sharedNoteView);
+    const handleSaveSharedToVault = async () => {
+      setSavingSharedNote(true);
+      try {
+        const record = buildManualNoteRecord({
+          title: sharedNoteView.title,
+          url: sharedNoteView.url || '',
+          body: sharedNoteView.body || '',
+          folder: (sharedNoteView.categoryPath || ['General']).join(' / '),
+          tagsInput: (sharedNoteView.tags || []).join(', '),
+        });
+        if (sharedNoteView.sourceType) {
+          record.sourceType = sharedNoteView.sourceType;
+        }
+        const saved = await db.saveNote(record);
+        if (saved) {
+          if (Array.isArray(sharedNoteView.chatMessages) && sharedNoteView.chatMessages.length > 0) {
+            await db.setChatHistory(saved.id, sharedNoteView.chatMessages);
+          }
+          window.history.replaceState(null, '', window.location.pathname + window.location.search);
+          setSharedNoteView(null);
+          await fetchData();
+          toast('Saved shared note to your device!', 'success');
+          loadNoteContent(saved);
+        } else {
+          toast('Failed to save shared note locally.', 'error');
+        }
+      } catch (err) {
+        toast('Error saving shared note: ' + err.message, 'error');
+      } finally {
+        setSavingSharedNote(false);
+      }
+    };
+
+    const handleCloseSharedView = () => {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      setSharedNoteView(null);
+    };
+
+    return (
+      <div style={{ minHeight: '100vh', background: 'var(--bg-deep)', padding: '24px 16px' }}>
+        <div style={{ maxWidth: '820px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <div className="logo-icon">
+                <Sliders size={18} color="#fff" />
+              </div>
+              <div>
+                <span style={{ fontWeight: 700, fontSize: 17, color: 'var(--text-primary)' }}>TreeMind AI</span>
+                <p style={{ fontSize: 11.5, color: 'var(--text-muted)', margin: 0 }}>Shared Knowledge Page</p>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="action-btn"
+                onClick={handleCloseSharedView}
+                style={{ background: 'var(--bg-elevated)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', padding: '10px 16px' }}
+              >
+                Open My Vault
+              </button>
+              <button
+                type="button"
+                className="action-btn"
+                disabled={savingSharedNote}
+                onClick={handleSaveSharedToVault}
+                style={{ background: 'var(--accent-primary)', color: '#fff', padding: '10px 18px' }}
+              >
+                <Bookmark size={14} />
+                <span>{savingSharedNote ? 'Saving...' : 'Save to My TreeMind'}</span>
+              </button>
+            </div>
+          </div>
+
+          <article className="glass-panel" style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '28px 32px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginBottom: '12px' }}>
+              <span className="tag-badge" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: sharedSourceInfo.color }}>
+                <sharedSourceInfo.Icon size={12} />
+                <span>{sharedSourceInfo.label}</span>
+              </span>
+              <span className="tag-badge">{(sharedNoteView.categoryPath || ['General']).join(' / ')}</span>
+              {sharedNoteView.dateProcessed && (
+                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>Saved: {sharedNoteView.dateProcessed}</span>
+              )}
+            </div>
+
+            <h1 style={{ fontSize: '1.65rem', fontWeight: 700, color: 'var(--text-primary)', marginBottom: '12px', lineHeight: 1.3 }}>
+              {sharedNoteView.title}
+            </h1>
+
+            {sharedNoteView.url && (
+              <div style={{ marginBottom: '18px' }}>
+                <a
+                  href={sharedNoteView.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ color: 'var(--accent-primary)', fontSize: 13.5, display: 'inline-flex', alignItems: 'center', gap: 6, wordBreak: 'break-all' }}
+                >
+                  <span>{sharedNoteView.url}</span>
+                  <ExternalLink size={13} />
+                </a>
+              </div>
+            )}
+
+            {Array.isArray(sharedNoteView.tags) && sharedNoteView.tags.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '20px' }}>
+                {sharedNoteView.tags.map((tag) => (
+                  <span key={tag} className="tag-badge" style={{ fontSize: 11.5 }}>#{tag}</span>
+                ))}
+              </div>
+            )}
+
+            <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '20px' }}>
+              {renderMarkdown(sharedNoteView.body || '(No content)')}
+            </div>
+
+            {Array.isArray(sharedNoteView.chatMessages) && sharedNoteView.chatMessages.length > 0 && (
+              <div style={{ marginTop: '28px', borderTop: '1px solid var(--border-color)', paddingTop: '20px' }}>
+                <h3 style={{ fontSize: 15, fontWeight: 700, marginBottom: '12px' }}>Chat Q&amp;A</h3>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  {sharedNoteView.chatMessages.map((msg, idx) => (
+                    <div key={idx} className={`chat-message ${msg.role}`}>
+                      <span style={{ fontWeight: 600, fontSize: '11px', marginBottom: '4px', opacity: 0.8 }}>
+                        {msg.role === 'user' ? 'You' : 'TreeMind AI'}
+                      </span>
+                      <div style={{ whiteSpace: 'pre-wrap' }}>{msg.content}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </article>
+        </div>
       </div>
     );
   }
@@ -3072,6 +3231,22 @@ export default function App() {
                   style={{
                     padding: '6px 12px',
                     fontSize: '12px',
+                    background: 'var(--bg-base)',
+                    color: 'var(--text-primary)',
+                    border: '1px solid var(--border-color)',
+                  }}
+                  onClick={() => setShowNoteShareMenu(true)}
+                  title="Share full page, link, or export"
+                >
+                  <Share2 size={13} />
+                  <span>Share</span>
+                </button>
+                <button
+                  type="button"
+                  className="action-btn"
+                  style={{
+                    padding: '6px 12px',
+                    fontSize: '12px',
                     background: isEditingContent ? 'var(--accent-primary)' : 'var(--bg-base)',
                     color: isEditingContent ? '#fff' : 'var(--text-primary)',
                     border: '1px solid var(--border-color)',
@@ -3437,6 +3612,184 @@ export default function App() {
                   </div>
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Share Note / Page Options Modal */}
+      {showNoteShareMenu && selectedNote && (
+        <div className="modal-overlay" style={{ zIndex: 4000 }} onClick={() => setShowNoteShareMenu(false)}>
+          <div
+            className="glass-panel"
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: 'var(--bg-elevated)',
+              borderRadius: '14px',
+              padding: '24px',
+              width: 'min(430px, calc(100vw - 32px))',
+              boxShadow: 'var(--shadow-lg)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px',
+              border: '1px solid var(--border-color)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 style={{ fontSize: 16, fontWeight: 700, margin: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Share2 size={16} color="var(--accent-primary)" />
+                <span>Share Full Page</span>
+              </h3>
+              <button className="modal-close-btn" onClick={() => setShowNoteShareMenu(false)}>
+                <X size={18} />
+              </button>
+            </div>
+
+            <p style={{ fontSize: 12.5, color: 'var(--text-secondary)', margin: 0, lineHeight: 1.5 }}>
+              Includes title, category, tags, source link, and complete summary for <strong>{selectedNote.title}</strong>.
+            </p>
+
+            {chatMessages.length > 0 && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: 'var(--text-secondary)', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={shareIncludeChat}
+                  onChange={(e) => setShareIncludeChat(e.target.checked)}
+                  style={{ accentColor: 'var(--accent-primary)', width: 15, height: 15 }}
+                />
+                <span>Include Chat Bot Q&amp;A ({chatMessages.length} message{chatMessages.length === 1 ? '' : 's'})</span>
+              </label>
+            )}
+
+            <button
+              type="button"
+              className="action-btn"
+              style={{ width: '100%', justifyContent: 'center', background: 'var(--accent-primary)', color: '#fff' }}
+              onClick={async () => {
+                try {
+                  const res = await shareService.shareNoteNativeOrWeb(selectedNote, {
+                    includeChat: shareIncludeChat,
+                    chatMessages,
+                  });
+                  if (res.method === 'clipboard') {
+                    toast('Full page copied to clipboard!', 'success');
+                  }
+                  if (res.method !== 'canceled') {
+                    setShowNoteShareMenu(false);
+                  }
+                } catch (err) {
+                  toast('Share failed: ' + err.message, 'error');
+                }
+              }}
+            >
+              <Share2 size={15} />
+              <span>Share via Apps</span>
+            </button>
+
+            <button
+              type="button"
+              className="action-btn"
+              style={{ width: '100%', justifyContent: 'center', background: '#0f172a', color: '#fff' }}
+              onClick={async () => {
+                try {
+                  const shareUrl = await shareService.buildShareUrl(selectedNote, {
+                    includeChat: shareIncludeChat,
+                    chatMessages,
+                  });
+                  await navigator.clipboard.writeText(shareUrl);
+                  if (shareUrl.length > 8000) {
+                    toast('Share link copied! Note: long pages may exceed URL limits in some chat apps — use Share via Apps or .html for very long notes.', 'info');
+                  } else {
+                    toast('Shareable page link copied to clipboard!', 'success');
+                  }
+                  setShowNoteShareMenu(false);
+                } catch (err) {
+                  toast('Could not copy link: ' + err.message, 'error');
+                }
+              }}
+            >
+              <Globe size={15} />
+              <span>Copy Shareable Web Link</span>
+            </button>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+              <button
+                type="button"
+                className="action-btn"
+                style={{ justifyContent: 'center', background: 'var(--bg-base)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', padding: '10px 12px', fontSize: 12.5 }}
+                onClick={async () => {
+                  try {
+                    const text = shareService.formatNoteAsText(selectedNote, {
+                      includeChat: shareIncludeChat,
+                      chatMessages,
+                    });
+                    await navigator.clipboard.writeText(text);
+                    toast('Full page text copied!', 'success');
+                    setShowNoteShareMenu(false);
+                  } catch (err) {
+                    toast('Copy failed: ' + err.message, 'error');
+                  }
+                }}
+              >
+                <Copy size={14} />
+                <span>Copy Text</span>
+              </button>
+
+              <button
+                type="button"
+                className="action-btn"
+                style={{ justifyContent: 'center', background: 'var(--bg-base)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', padding: '10px 12px', fontSize: 12.5 }}
+                onClick={async () => {
+                  try {
+                    const md = shareService.formatNoteAsMarkdown(selectedNote, {
+                      includeChat: shareIncludeChat,
+                      chatMessages,
+                    });
+                    await navigator.clipboard.writeText(md);
+                    toast('Markdown copied!', 'success');
+                    setShowNoteShareMenu(false);
+                  } catch (err) {
+                    toast('Copy failed: ' + err.message, 'error');
+                  }
+                }}
+              >
+                <FileText size={14} />
+                <span>Copy Markdown</span>
+              </button>
+
+              <button
+                type="button"
+                className="action-btn"
+                style={{ justifyContent: 'center', background: 'var(--bg-base)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', padding: '10px 12px', fontSize: 12.5 }}
+                onClick={() => {
+                  const file = shareService.downloadNoteFile(selectedNote, 'md', {
+                    includeChat: shareIncludeChat,
+                    chatMessages,
+                  });
+                  toast(`Downloaded ${file}`, 'success');
+                  setShowNoteShareMenu(false);
+                }}
+              >
+                <FileDown size={14} />
+                <span>Download .md</span>
+              </button>
+
+              <button
+                type="button"
+                className="action-btn"
+                style={{ justifyContent: 'center', background: 'var(--bg-base)', color: 'var(--text-primary)', border: '1px solid var(--border-color)', padding: '10px 12px', fontSize: 12.5 }}
+                onClick={() => {
+                  const file = shareService.downloadNoteFile(selectedNote, 'html', {
+                    includeChat: shareIncludeChat,
+                    chatMessages,
+                  });
+                  toast(`Downloaded ${file}`, 'success');
+                  setShowNoteShareMenu(false);
+                }}
+              >
+                <Download size={14} />
+                <span>Download .html</span>
+              </button>
             </div>
           </div>
         </div>
