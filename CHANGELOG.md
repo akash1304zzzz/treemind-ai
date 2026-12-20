@@ -6,6 +6,23 @@ All notable changes, architectural pivots, features, and fixes for **TreeMind AI
 
 ---
 
+## [2.1.3] - 2026-12-20 — Facebook Video & Description Extraction Fix (Build 4)
+
+### Extraction Engine (`backend/ingest.js`, `scripts/ingest.py`)
+- **Fixed Facebook `/share/v/`, `/reel/`, and `/watch/` Extraction**: Replaced `apify/facebook-reels-scraper` (which returned `error: "no_items"` on `/share/v/` links) with `apify/facebook-posts-scraper` (`captionText: true`).
+- **Full Description & Video Content Summary**: Added `parseFacebookPostItem()` and `scrapeFacebookUrl()` to reject Apify error dataset items and extract full `message.text` descriptions, `short_form_video_context.video.seo_llm_content` video summaries/titles, native transcripts, thumbnails, and creator names.
+- **AI Transcript Fallback**: Added conditional fallback to `sian.agency/facebook-ai-transcript-extractor` when a Facebook video has neither `seo_llm_content` nor native captions.
+- **Tests (`backend/tests/ingest.test.js`)**: Added unit tests covering Facebook URL detection, `parseFacebookPostItem()`, error item filtering, primary scraping, and conditional transcript fallback.
+
+---
+
+## [2.1.2] - 2026-12-18 — Onboarding Experience & Localized Play Billing (Build 3)
+
+- **Launch Screen & 4-Step Onboarding (`frontend/src/OnboardingFlow.jsx`, `frontend/src/App.jsx`)**: Added branded launch screen, interactive 4-step onboarding guide, and Help/Guide access from Profile.
+- **Localized Pricing (`frontend/src/services/playBilling.js`)**: Added timezone/locale-based local currency formatting for credit pack pricing and purchase request fallback link.
+
+---
+
 ## [2.1.0] - 2026-12-02 — Public Release & Google Play Store Readiness
 
 ### Google Play Billing & Compliance

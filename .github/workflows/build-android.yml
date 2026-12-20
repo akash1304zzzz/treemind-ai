@@ -74,14 +74,14 @@ jobs:
           TREEMIND_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           TREEMIND_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           TREEMIND_VERSION_CODE: ${{ github.run_number }}
-          TREEMIND_VERSION_NAME: "2.1.0"
+          TREEMIND_VERSION_NAME: "2.1.3"
         run: ./gradlew bundleRelease
 
       - name: Build Debug APK (for quick sideload testing)
         working-directory: frontend/android
         env:
           TREEMIND_VERSION_CODE: ${{ github.run_number }}
-          TREEMIND_VERSION_NAME: "2.1.0-${{ github.run_number }}"
+          TREEMIND_VERSION_NAME: "2.1.3-${{ github.run_number }}"
         run: ./gradlew assembleDebug
 
       - name: Upload Signed AAB artifact
@@ -101,9 +101,9 @@ jobs:
 
       - name: Prepare Release Assets
         run: |
-          cp frontend/android/app/build/outputs/apk/debug/app-debug.apk frontend/android/app/build/outputs/apk/debug/treemind-ai-v2.1.0-${{ github.run_number }}.apk
+          cp frontend/android/app/build/outputs/apk/debug/app-debug.apk frontend/android/app/build/outputs/apk/debug/treemind-ai-v2.1.3-${{ github.run_number }}.apk
           if [ -f frontend/android/app/build/outputs/bundle/release/app-release.aab ]; then
-            cp frontend/android/app/build/outputs/bundle/release/app-release.aab frontend/android/app/build/outputs/bundle/release/treemind-ai-v2.1.0-${{ github.run_number }}.aab
+            cp frontend/android/app/build/outputs/bundle/release/app-release.aab frontend/android/app/build/outputs/bundle/release/treemind-ai-v2.1.3-${{ github.run_number }}.aab
           fi
 
       - name: Clean up Keystore from Runner
@@ -114,23 +114,22 @@ jobs:
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.1.0-${{ github.run_number }}
-          name: "TreeMind AI v2.1.0 (Build #${{ github.run_number }})"
+          tag_name: v2.1.3-${{ github.run_number }}
+          name: "TreeMind AI v2.1.3 (Build #${{ github.run_number }})"
           body: |
-            ## TreeMind AI v2.1.0 — Public Release & Google Play Readiness
+            ## TreeMind AI v2.1.3 — Facebook Video & Description Extraction Fix
 
             ### What's New in this Build:
             ${{ github.event.head_commit.message }}
 
-            - Signed `.aab` bundle (when upload keystore secrets are configured) targeting Android 16 (API 36)
-            - Google Play Billing credit packs & Unlimited Pass + Restore Purchases
-            - Google Play Integrity attestation & server-side rate limiting
-            - Hosted Privacy Policy & Terms of Service
+            - Switched Facebook scraping to `apify/facebook-posts-scraper` (full `message.text` descriptions, `seo_llm_content` video summaries, native captions, `/share/v/` support) with `sian.agency/facebook-ai-transcript-extractor` fallback
+            - Launch screen, 4-step Onboarding Guide, and localized currency pricing for Play Billing
+            - Signed `.aab` bundle targeting Android 16 (API 36)
 
             Full changelog: [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md)
           files: |
-            frontend/android/app/build/outputs/apk/debug/treemind-ai-v2.1.0-${{ github.run_number }}.apk
-            frontend/android/app/build/outputs/bundle/release/treemind-ai-v2.1.0-${{ github.run_number }}.aab
+            frontend/android/app/build/outputs/apk/debug/treemind-ai-v2.1.3-${{ github.run_number }}.apk
+            frontend/android/app/build/outputs/bundle/release/treemind-ai-v2.1.3-${{ github.run_number }}.aab
           fail_on_unmatched_files: false
           draft: false
           prerelease: true

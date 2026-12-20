@@ -5,6 +5,7 @@ import { SendIntent } from '@mindlib-capacitor/send-intent';
 import { App as CapApp } from '@capacitor/app';
 import CalendarView from './CalendarView';
 import AdminView from './AdminView';
+import { LaunchScreen, OnboardingPage } from './OnboardingFlow.jsx';
 import { useUI, AutoScrollConsole } from './ui.jsx';
 import * as db from './services/storage.js';
 import { parseToken, verifyToken } from './services/tokenService.js';
@@ -52,16 +53,18 @@ import {
   Save,
   Share2,
   Copy,
-  FileDown
+  FileDown,
+  HelpCircle
 } from 'lucide-react';
 
 const API_BASE = ''; // Proxy-less since Vite serves from same domain in production, but we fallback to port 5000 in dev
 // Capacitor Android: app runs from local assets, needs explicit backend URL
 const isCapacitor = window.Capacitor !== undefined;
 const CLOUD_URL = 'https://treemind-ai.vercel.app';
-const WEB_APP_VERSION = 'v2.1.0 (Web)';
+const WEB_APP_VERSION = 'v2.1.3 (Web)';
 const PRIVACY_URL = isCapacitor ? `${CLOUD_URL}/privacy.html` : '/privacy.html';
 const TERMS_URL = isCapacitor ? `${CLOUD_URL}/terms.html` : '/terms.html';
+const PURCHASE_FORM_URL = 'https://docs.google.com/forms/d/e/1FAIpQLSc_fMaEkCLeyzSC37D3JwazAQWEn90KiwuqulAFx8jtX3n2BA/viewform';
 
 function base64ToBlob(base64, type = 'image/jpeg') {
   if (!base64) return null;
@@ -264,6 +267,12 @@ export default function App() {
   const [restoringPurchases, setRestoringPurchases] = useState(false);
   const [showPromoCode, setShowPromoCode] = useState(false);
   const [showAdvancedSettings, setShowAdvancedSettings] = useState(false);
+  const [showLaunch, setShowLaunch] = useState(true);
+  const [showOnboarding, setShowOnboarding] = useState(() => localStorage.getItem('treemind_onboarding_done') !== '1');
+  const completeOnboarding = () => {
+    localStorage.setItem('treemind_onboarding_done', '1');
+    setShowOnboarding(false);
+  };
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const importInputRef = useRef(null);
   
@@ -1947,6 +1956,10 @@ export default function App() {
         </div>
       )}
 
+      {/* Launching Screen & First-Time Onboarding */}
+      {showLaunch && <LaunchScreen onDone={() => setShowLaunch(false)} />}
+      {!showLaunch && showOnboarding && <OnboardingPage onComplete={completeOnboarding} />}
+
       {/* Ambient background glowing blobs */}
       <div className="ambient-blobs">
         <div className="blob-1"></div>
@@ -2200,10 +2213,10 @@ export default function App() {
             </p>
           </div>
 
-          <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'center', width: '100%', maxWidth: 520, margin: '0 auto' }}>
             {mobileTab === 'home' && (
-              <div className="search-container">
-                <Search size={16} color="var(--text-muted)" />
+              <div className="search-container" style={{ flex: '1 1 240px', minWidth: 0 }}>
+                <Search size={18} color="var(--accent-primary)" strokeWidth={2.4} style={{ flexShrink: 0 }} />
                 <input 
                   type="text" 
                   className="search-input" 
@@ -2816,9 +2829,31 @@ export default function App() {
         {/* Mobile Profile View */}
         {mobileTab === 'profile' && (
           <section className="content-area" style={{ display: 'flex', flexDirection: 'column', gap: '20px', maxWidth: '640px', margin: '0 auto', width: '100%', boxSizing: 'border-box' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 style={{ fontSize: 18, fontFamily: 'Outfit', fontWeight: 700 }}>My Account & Credits</h3>
-              {appVersion && <span className="version-badge">{appVersion}</span>}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <h3 style={{ fontSize: 18, fontFamily: 'Outfit', fontWeight: 700 }}>My Account &amp; Credits</h3>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <button
+                  type="button"
+                  onClick={() => setShowOnboarding(true)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '6px 12px',
+                    borderRadius: 10,
+                    border: '1px solid rgba(139, 92, 246, 0.35)',
+                    background: 'rgba(139, 92, 246, 0.12)',
+                    color: '#c084fc',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <HelpCircle size={14} />
+                  <span>App Guide</span>
+                </button>
+                {appVersion && <span className="version-badge">{appVersion}</span>}
+              </div>
             </div>
 
             {/* Credit Balance Card */}
@@ -2870,79 +2905,79 @@ export default function App() {
               )}
             </div>
 
-            {/* Google Play Credit Packs (Android) */}
-            {isCapacitor && (
-              <div className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px', background: 'radial-gradient(ellipse at top right, rgba(139, 92, 246, 0.12), transparent)' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <div>
-                    <h4 style={{ fontSize: 15, fontWeight: 700, color: '#c084fc', display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <ShoppingBag size={16} /> Upgrade Summary Credits
-                    </h4>
-                    <p style={{ color: 'var(--text-secondary)', fontSize: 12, marginTop: 4 }}>
-                      Secure one-time packs via Google Play. Credits never expire.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    className="action-btn"
-                    onClick={handleRestorePurchases}
-                    disabled={restoringPurchases}
-                    style={{
-                      background: 'rgba(255,255,255,0.04)',
-                      border: '1px solid var(--border-color)',
-                      color: 'var(--text-secondary)',
-                      padding: '8px 12px',
-                      fontSize: 12,
-                      opacity: restoringPurchases ? 0.6 : 1,
-                    }}
-                  >
-                    <RotateCcw size={13} />
-                    <span>{restoringPurchases ? 'Checking...' : 'Restore Purchases'}</span>
-                  </button>
+            {/* Upgrade Summary Credits (Google Form Purchase Request) */}
+            <div className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px', background: 'radial-gradient(ellipse at top right, rgba(139, 92, 246, 0.12), transparent)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <div>
+                  <h4 style={{ fontSize: 15, fontWeight: 700, color: '#c084fc', display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <ShoppingBag size={16} /> Upgrade Summary Credits
+                  </h4>
+                  <p style={{ color: 'var(--text-secondary)', fontSize: 12, marginTop: 4 }}>
+                    Prices shown in local currency ({playBilling.detectLocalCurrency()}). Tap any plan to submit a quick purchase request.
+                  </p>
                 </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px' }}>
-                  {storeProducts.map((prod) => {
-                    const isBuying = purchasingSku === prod.id;
-                    const isOwnedUnlimited = prod.amount === 'UNL' && creditBalance.isUnlimited;
-                    return (
-                      <button
-                        key={prod.id}
-                        type="button"
-                        disabled={Boolean(purchasingSku) || isOwnedUnlimited}
-                        onClick={() => handlePurchaseProduct(prod.id)}
-                        style={{
-                          textAlign: 'left',
-                          padding: '14px',
-                          borderRadius: '12px',
-                          border: prod.badge ? '1px solid rgba(139, 92, 246, 0.45)' : '1px solid var(--border-color)',
-                          background: prod.badge ? 'rgba(139, 92, 246, 0.1)' : 'var(--bg-base)',
-                          cursor: Boolean(purchasingSku) || isOwnedUnlimited ? 'not-allowed' : 'pointer',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: '6px',
-                          opacity: purchasingSku && !isBuying ? 0.55 : 1,
-                          color: 'var(--text-primary)',
-                        }}
-                      >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-                          <span style={{ fontSize: 13.5, fontWeight: 700 }}>{prod.title}</span>
-                          {prod.badge && (
-                            <span style={{ fontSize: 10, fontWeight: 700, color: '#c084fc', background: 'rgba(139, 92, 246, 0.2)', padding: '2px 7px', borderRadius: 999 }}>
-                              {prod.badge}
-                            </span>
-                          )}
-                        </div>
-                        <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{prod.subtitle}</span>
-                        <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--accent-primary)', marginTop: 4 }}>
-                          {isOwnedUnlimited ? 'Unlocked ✓' : isBuying ? 'Processing...' : prod.priceString}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+                <a
+                  href={PURCHASE_FORM_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="action-btn"
+                  style={{
+                    background: 'linear-gradient(135deg, #8b5cf6 0%, #0ea5e9 100%)',
+                    color: '#fff',
+                    padding: '9px 14px',
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    textDecoration: 'none',
+                  }}
+                >
+                  <ExternalLink size={13} />
+                  <span>Request Upgrade</span>
+                </a>
               </div>
-            )}
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '10px' }}>
+                {storeProducts.map((prod) => {
+                  const isOwnedUnlimited = prod.amount === 'UNL' && creditBalance.isUnlimited;
+                  return (
+                    <a
+                      key={prod.id}
+                      href={isOwnedUnlimited ? undefined : PURCHASE_FORM_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => {
+                        if (isOwnedUnlimited) e.preventDefault();
+                      }}
+                      style={{
+                        textAlign: 'left',
+                        padding: '14px',
+                        borderRadius: '12px',
+                        border: prod.badge ? '1px solid rgba(139, 92, 246, 0.45)' : '1px solid var(--border-color)',
+                        background: prod.badge ? 'rgba(139, 92, 246, 0.1)' : 'var(--bg-base)',
+                        cursor: isOwnedUnlimited ? 'not-allowed' : 'pointer',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '6px',
+                        color: 'var(--text-primary)',
+                        textDecoration: 'none',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+                        <span style={{ fontSize: 13.5, fontWeight: 700 }}>{prod.title}</span>
+                        {prod.badge && (
+                          <span style={{ fontSize: 10, fontWeight: 700, color: '#c084fc', background: 'rgba(139, 92, 246, 0.2)', padding: '2px 7px', borderRadius: 999 }}>
+                            {prod.badge}
+                          </span>
+                        )}
+                      </div>
+                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{prod.subtitle}</span>
+                      <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--accent-primary)', marginTop: 4 }}>
+                        {isOwnedUnlimited ? 'Unlocked ✓' : prod.priceString}
+                      </span>
+                    </a>
+                  );
+                })}
+              </div>
+            </div>
 
             {/* Redeem Promo / Voucher Code Card (Collapsible on Android) */}
             <div className="glass-panel" style={{ padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: '12px' }}>

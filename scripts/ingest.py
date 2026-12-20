@@ -121,31 +121,91 @@ def download_facebook_via_apify(url, api_token, output_dir="temp_videos"):
         
         run_input = {
             "startUrls": [{"url": url}],
-            "resultsLimit": 1
+            "resultsLimit": 1,
+            "captionText": True,
         }
         
-        run = apify_client.actor("apify/facebook-reels-scraper").call(run_input=run_input)
+        run = apify_client.actor("apify/facebook-posts-scraper").call(run_input=run_input)
         dataset_id = getattr(run, "default_dataset_id", None)
         if not dataset_id and isinstance(run, dict):
             dataset_id = run.get("default_dataset_id") or run.get("defaultDatasetId")
             
-        if not dataset_id:
-            logger.error("Could not retrieve dataset ID from Apify Run.")
+        dataset_items = apify_client.dataset(dataset_id).list_items().items if dataset_id else []
+        item = next((entry for entry in dataset_items if entry and not entry.get("error")), None)
+
+        short_form = (item or {}).get("short_form_video_context") or {}
+        video_node = short_form.get("video") or {}
+        playback_video = short_form.get("playback_video") or {}
+        delivery = playback_video.get("videoDeliveryLegacyFields") or {}
+        seo_content = video_node.get("seo_llm_content") or (item or {}).get("seo_llm_content") or {}
+
+        video_url = (
+            delivery.get("browser_native_hd_url")
+            or delivery.get("browser_native_sd_url")
+            or (item or {}).get("videoUrl")
+            or (item or {}).get("video_url")
+            or (item or {}).get("playable_url")
+            or (item or {}).get("video")
+        )
+        thumbnail_url = (
+            (playback_video.get("thumbnailImage") or {}).get("uri")
+            or video_node.get("first_frame_thumbnail")
+            or (item or {}).get("thumbnail")
+            or (item or {}).get("thumbnailUrl")
+            or (item or {}).get("thumbnail_url")
+            or (item or {}).get("image")
+        )
+        caption = (
+            ((item or {}).get("message") or {}).get("text")
+            or (item or {}).get("text")
+            or (item or {}).get("caption")
+            or (item or {}).get("description")
+            or ""
+        ).strip()
+        video_title = (seo_content.get("title") or (item or {}).get("title") or "").strip()
+        video_summary = (seo_content.get("summary") or "").strip()
+        transcript = (
+            (item or {}).get("videoTranscript")
+            or (item or {}).get("transcript")
+            or ""
+        ).strip()
+        owner = (
+            (short_form.get("video_owner") or {}).get("name")
+            or (item or {}).get("ownerUsername")
+            or (item or {}).get("author")
+            or (item or {}).get("pageName")
+            or "Unknown"
+        )
+
+        # Fallback to AI transcript extractor when video content/transcript is missing
+        if not item or (not video_summary and not transcript):
+            logger.info("Running sian.agency/facebook-ai-transcript-extractor fallback for video transcript...")
+            t_run = apify_client.actor("sian.agency/facebook-ai-transcript-extractor").call(
+                run_input={"facebookUrl": url}
+            )
+            t_dataset_id = getattr(t_run, "default_dataset_id", None) or (
+                t_run.get("default_dataset_id") or t_run.get("defaultDatasetId") if isinstance(t_run, dict) else None
+            )
+            t_items = apify_client.dataset(t_dataset_id).list_items().items if t_dataset_id else []
+            t_item = next((entry for entry in t_items if entry and not entry.get("error") and entry.get("status") != "failed"), None)
+            if t_item:
+                transcript = (t_item.get("transcript") or transcript).strip()
+                video_url = video_url or t_item.get("download_url_hd") or t_item.get("download_url_sd")
+                thumbnail_url = thumbnail_url or t_item.get("thumbnailUrl")
+                if not caption and t_item.get("caption"):
+                    caption = str(t_item.get("caption")).strip()
+                if owner == "Unknown" and t_item.get("username"):
+                    owner = t_item.get("username")
+
+        if not item and not transcript and not caption:
+            logger.error("Apify returned no usable Facebook results.")
             return None, None
-            
-        dataset_items = apify_client.dataset(dataset_id).list_items().items
-        if not dataset_items:
-            logger.error("Apify returned no results.")
-            return None, None
-            
-        item = dataset_items[0]
-        video_url = item.get("videoUrl") or item.get("video_url") or item.get("video")
-        thumbnail_url = item.get("thumbnail") or item.get("thumbnailUrl") or item.get("thumbnail_url") or item.get("image")
-        caption = item.get("caption") or item.get("text") or item.get("description") or ""
-        owner = item.get("ownerUsername") or item.get("author") or item.get("pageName") or "Unknown"
         
         scraped_meta = {
+            "title": video_title,
             "caption": caption,
+            "videoSummary": video_summary,
+            "transcript": transcript,
             "ownerUsername": owner,
             "displayUrl": thumbnail_url,
             "videoUrl": video_url
@@ -156,7 +216,7 @@ def download_facebook_via_apify(url, api_token, output_dir="temp_videos"):
             return None, scraped_meta
             
         os.makedirs(output_dir, exist_ok=True)
-        short_id = item.get("id", f"fb_{int(time.time())}")
+        short_id = (item or {}).get("facebookId") or (item or {}).get("id") or f"fb_{int(time.time())}"
         filename = os.path.join(output_dir, f"facebook_{short_id}.mp4")
         
         logger.info(f"Downloading video to {filename}...")
@@ -353,6 +413,12 @@ def main():
         text_context = ""
         if scraped_meta:
             text_context += f"Owner/Author: {scraped_meta.get('ownerUsername', 'Unknown')}\n"
+            if scraped_meta.get("title"):
+                text_context += f"Video Title: {scraped_meta['title']}\n"
+            if scraped_meta.get("videoSummary"):
+                text_context += f"Video Content Summary:\n{scraped_meta['videoSummary']}\n"
+            if scraped_meta.get("transcript"):
+                text_context += f"Video Transcript:\n{scraped_meta['transcript']}\n"
             text_context += f"Post Title/Caption:\n{scraped_meta.get('caption') or scraped_meta.get('title') or scraped_meta.get('description', '')}\n"
         
         thumbnail_url = ""

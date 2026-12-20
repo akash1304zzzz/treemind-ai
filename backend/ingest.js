@@ -227,6 +227,161 @@ async function getYouTubeMetadataFallback(url, logger) {
   }
 }
 
+// ── Helper: Parse a dataset item from apify/facebook-posts-scraper ──
+function parseFacebookPostItem(resItem) {
+  if (!resItem || resItem.error) return null;
+
+  const shortForm = resItem.short_form_video_context || {};
+  const videoNode = shortForm.video || {};
+  const playbackVideo = shortForm.playback_video || {};
+  const delivery = playbackVideo.videoDeliveryLegacyFields || {};
+  const seoContent = videoNode.seo_llm_content || resItem.seo_llm_content || {};
+
+  const descriptionText = (
+    resItem.message?.text ||
+    resItem.text ||
+    resItem.caption ||
+    resItem.description ||
+    ''
+  ).trim();
+
+  const videoTitle = (seoContent.title || resItem.title || '').trim();
+  const videoSummary = (seoContent.summary || '').trim();
+  const nativeTranscript = (
+    resItem.videoTranscript ||
+    resItem.transcript ||
+    (typeof resItem.captionText === 'string' ? resItem.captionText : '') ||
+    ''
+  ).trim();
+
+  const displayUrl =
+    playbackVideo.thumbnailImage?.uri ||
+    videoNode.first_frame_thumbnail ||
+    resItem.thumbnail ||
+    resItem.thumbnailUrl ||
+    resItem.thumbnail_url ||
+    resItem.media?.[0]?.thumbnail ||
+    resItem.image ||
+    '';
+
+  const ownerUsername =
+    shortForm.video_owner?.name ||
+    resItem.user?.name ||
+    resItem.author?.name ||
+    (typeof resItem.author === 'string' ? resItem.author : '') ||
+    resItem.ownerUsername ||
+    resItem.pageName ||
+    'Facebook Page';
+
+  const videoUrl =
+    delivery.browser_native_hd_url ||
+    delivery.browser_native_sd_url ||
+    resItem.videoUrl ||
+    resItem.video_url ||
+    resItem.playable_url ||
+    resItem.media?.[0]?.playable_url ||
+    '';
+
+  const isVideoPost = Boolean(
+    videoUrl ||
+    resItem.video ||
+    resItem.short_form_video_context ||
+    (Array.isArray(resItem.attachments) && resItem.attachments.some(a => a?.media?.__typename === 'Video'))
+  );
+
+  return {
+    videoTitle,
+    videoSummary,
+    nativeTranscript,
+    descriptionText,
+    displayUrl,
+    ownerUsername,
+    videoUrl,
+    isVideoPost,
+  };
+}
+
+// ── Helper: Scrape Facebook post/video/reel via Apify with transcript fallback ──
+async function scrapeFacebookUrl(url, apifyToken, logger, runActor = runApifyActorSync) {
+  if (!apifyToken) {
+    logger(`[Warning] Facebook URL detected but apifyToken is missing. Skipping scraping.`);
+    return null;
+  }
+
+  // Primary: apify/facebook-posts-scraper handles /share/v/, /reel/, /watch/, and post URLs,
+  // returning full message.text descriptions, seo_llm_content video summaries, and native captions.
+  const postsDataset = await runActor('apify/facebook-posts-scraper', {
+    startUrls: [{ url }],
+    resultsLimit: 1,
+    captionText: true,
+  }, apifyToken, logger, 25000);
+
+  const validPostItem = Array.isArray(postsDataset)
+    ? postsDataset.find(item => item && !item.error)
+    : null;
+
+  if (Array.isArray(postsDataset) && postsDataset[0]?.error) {
+    logger(`[Warning] facebook-posts-scraper item error: ${postsDataset[0].errorDescription || postsDataset[0].error}`);
+  }
+
+  const parsed = parseFacebookPostItem(validPostItem);
+  const looksLikeVideoUrl = /\/(share\/v|reel|videos|watch)\b/i.test(url) || url.includes('fb.watch');
+
+  let videoTitle = parsed?.videoTitle || '';
+  let videoSummary = parsed?.videoSummary || '';
+  let transcriptText = parsed?.nativeTranscript || '';
+  let descriptionText = parsed?.descriptionText || '';
+  let displayUrl = parsed?.displayUrl || '';
+  let ownerUsername = parsed?.ownerUsername || 'Facebook Page';
+
+  // Fallback: if no video summary/transcript was extracted for a video, run Whisper AI transcript actor
+  const needsTranscriptFallback =
+    !parsed || ((parsed.isVideoPost || looksLikeVideoUrl) && !videoSummary && !transcriptText);
+
+  if (needsTranscriptFallback) {
+    logger(`[Ingest] Running sian.agency/facebook-ai-transcript-extractor fallback for video content...`);
+    const transcriptDataset = await runActor('sian.agency/facebook-ai-transcript-extractor', {
+      facebookUrl: url,
+    }, apifyToken, logger, 32000);
+
+    const transcriptItem = Array.isArray(transcriptDataset)
+      ? transcriptDataset.find(item => item && !item.error && item.status !== 'failed')
+      : null;
+
+    if (transcriptItem) {
+      transcriptText = (transcriptItem.transcript || transcriptText || '').trim();
+      if (!descriptionText && transcriptItem.caption) {
+        descriptionText = String(transcriptItem.caption).trim();
+      }
+      if (!displayUrl && transcriptItem.thumbnailUrl) {
+        displayUrl = transcriptItem.thumbnailUrl;
+      }
+      if ((!parsed || ownerUsername === 'Facebook Page') && transcriptItem.username) {
+        ownerUsername = transcriptItem.username;
+      }
+    }
+  }
+
+  if (!videoTitle && !videoSummary && !transcriptText && !descriptionText) {
+    return null;
+  }
+
+  const contentSections = [];
+  if (videoTitle) contentSections.push(`Video Title: ${videoTitle}`);
+  if (videoSummary) contentSections.push(`Video Content Summary:\n${videoSummary}`);
+  if (transcriptText) contentSections.push(`Video Transcript:\n${transcriptText}`);
+  if (descriptionText) contentSections.push(`Post Description:\n${descriptionText}`);
+
+  const fallbackTitle = descriptionText.split(/\r?\n/).find(Boolean)?.slice(0, 120) || 'Facebook Video';
+
+  return {
+    title: videoTitle || fallbackTitle,
+    description: contentSections.join('\n\n'),
+    displayUrl,
+    ownerUsername,
+  };
+}
+
 // ── Helper: Sync run Apify Actor ──
 async function runApifyActorSync(actorName, input, apifyToken, logger, timeoutMs = 45000) {
   try {
@@ -508,24 +663,7 @@ async function extractUrl(url, depth, existingCategories, options, logger) {
       logger(`[Warning] Instagram URL detected but apifyToken is missing. Skipping scraping.`);
     }
   } else if (sourceType === 'facebook') {
-    if (apifyToken) {
-      const dataset = await runApifyActorSync('apify/facebook-reels-scraper', {
-        startUrls: [{ url }],
-        resultsLimit: 1
-      }, apifyToken, logger);
-
-      if (dataset && dataset[0]) {
-        const resItem = dataset[0];
-        scrapedMeta = {
-          title: resItem.caption || resItem.title || 'Facebook Video',
-          description: resItem.caption || resItem.text || resItem.description || '',
-          displayUrl: resItem.thumbnail || resItem.thumbnailUrl || resItem.thumbnail_url || resItem.image || '',
-          ownerUsername: resItem.ownerUsername || resItem.author || resItem.pageName || 'Facebook Page'
-        };
-      }
-    } else {
-      logger(`[Warning] Facebook URL detected but apifyToken is missing. Skipping scraping.`);
-    }
+    scrapedMeta = await scrapeFacebookUrl(url, apifyToken, logger);
   } else if (sourceType === 'youtube') {
     // First try fallback scraper for YouTube
     scrapedMeta = await getYouTubeMetadataFallback(url, logger);
@@ -749,6 +887,8 @@ module.exports = {
   extractUrl,
   detectSourceType,
   extractReadableTextFromHtml,
+  parseFacebookPostItem,
+  scrapeFacebookUrl,
   scrapeGitHubUrl,
   scrapeGenericWebpage,
 };

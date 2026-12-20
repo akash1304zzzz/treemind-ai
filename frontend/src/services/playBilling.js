@@ -7,6 +7,85 @@ import { NativePurchases, PURCHASE_TYPE } from '@capgo/native-purchases';
 import { PlayIntegrity } from '@capacitor-community/play-integrity';
 import * as db from './storage.js';
 
+const CURRENCY_RATES = {
+  USD: { rate: 1, decimals: 2 },
+  INR: { rate: 84, decimals: 0 },
+  AED: { rate: 3.67, decimals: 2 },
+  SAR: { rate: 3.75, decimals: 2 },
+  GBP: { rate: 0.79, decimals: 2 },
+  EUR: { rate: 0.92, decimals: 2 },
+  CAD: { rate: 1.38, decimals: 2 },
+  AUD: { rate: 1.52, decimals: 2 },
+  SGD: { rate: 1.34, decimals: 2 },
+  JPY: { rate: 152, decimals: 0 },
+};
+
+const REGION_TO_CURRENCY = {
+  IN: 'INR',
+  AE: 'AED',
+  SA: 'SAR',
+  GB: 'GBP',
+  UK: 'GBP',
+  CA: 'CAD',
+  AU: 'AUD',
+  SG: 'SGD',
+  JP: 'JPY',
+  DE: 'EUR',
+  FR: 'EUR',
+  IT: 'EUR',
+  ES: 'EUR',
+  NL: 'EUR',
+  US: 'USD',
+};
+
+const TZ_TO_CURRENCY = {
+  'Asia/Kolkata': 'INR',
+  'Asia/Calcutta': 'INR',
+  'Asia/Dubai': 'AED',
+  'Asia/Riyadh': 'SAR',
+  'Europe/London': 'GBP',
+  'Asia/Tokyo': 'JPY',
+  'Asia/Singapore': 'SGD',
+  'Australia/Sydney': 'AUD',
+  'Australia/Melbourne': 'AUD',
+  'America/Toronto': 'CAD',
+  'America/Vancouver': 'CAD',
+};
+
+export function detectLocalCurrency() {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    if (TZ_TO_CURRENCY[tz]) return TZ_TO_CURRENCY[tz];
+    if (tz.startsWith('Europe/')) return 'EUR';
+
+    const locale = (typeof navigator !== 'undefined' && (navigator.language || navigator.languages?.[0])) || 'en-US';
+    const parts = locale.split(/[-_]/);
+    const region = parts.length > 1 ? parts[parts.length - 1].toUpperCase() : '';
+    if (REGION_TO_CURRENCY[region]) return REGION_TO_CURRENCY[region];
+  } catch {
+    // Fallback to USD
+  }
+  return 'USD';
+}
+
+export function formatLocalPrice(usdAmount) {
+  const currency = detectLocalCurrency();
+  const cfg = CURRENCY_RATES[currency] || CURRENCY_RATES.USD;
+  const converted = usdAmount * cfg.rate;
+  const rounded = cfg.decimals === 0 ? Math.round(converted) : Number(converted.toFixed(cfg.decimals));
+  try {
+    const locale = (typeof navigator !== 'undefined' && navigator.language) || undefined;
+    return new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency,
+      minimumFractionDigits: cfg.decimals,
+      maximumFractionDigits: cfg.decimals,
+    }).format(rounded);
+  } catch {
+    return `${currency} ${rounded}`;
+  }
+}
+
 export const PLAY_PRODUCTS = [
   {
     id: 'treemind_credits_20',
@@ -14,7 +93,8 @@ export const PLAY_PRODUCTS = [
     consumable: true,
     title: '20 Summaries',
     subtitle: 'Starter Pack',
-    fallbackPrice: '$1.99',
+    usdPrice: 1.99,
+    get fallbackPrice() { return formatLocalPrice(1.99); },
   },
   {
     id: 'treemind_credits_50',
@@ -22,7 +102,8 @@ export const PLAY_PRODUCTS = [
     consumable: true,
     title: '50 Summaries',
     subtitle: 'Popular Pack',
-    fallbackPrice: '$3.99',
+    usdPrice: 3.99,
+    get fallbackPrice() { return formatLocalPrice(3.99); },
     badge: 'Popular',
   },
   {
@@ -31,7 +112,8 @@ export const PLAY_PRODUCTS = [
     consumable: true,
     title: '100 Summaries',
     subtitle: 'Creator Pack',
-    fallbackPrice: '$6.99',
+    usdPrice: 6.99,
+    get fallbackPrice() { return formatLocalPrice(6.99); },
   },
   {
     id: 'treemind_credits_250',
@@ -39,7 +121,8 @@ export const PLAY_PRODUCTS = [
     consumable: true,
     title: '250 Summaries',
     subtitle: 'Power Pack',
-    fallbackPrice: '$14.99',
+    usdPrice: 14.99,
+    get fallbackPrice() { return formatLocalPrice(14.99); },
   },
   {
     id: 'treemind_unlimited',
@@ -47,7 +130,8 @@ export const PLAY_PRODUCTS = [
     consumable: false,
     title: 'Unlimited Pass',
     subtitle: 'Lifetime Unlimited',
-    fallbackPrice: '$29.99',
+    usdPrice: 29.99,
+    get fallbackPrice() { return formatLocalPrice(29.99); },
     badge: 'Best Value',
   },
 ];
