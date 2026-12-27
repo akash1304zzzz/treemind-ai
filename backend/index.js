@@ -379,6 +379,31 @@ app.post('/api/token/generate', adminLimiter, (req, res) => {
   }
 });
 
+// ══════════════════════════════════════════════════════════════════════════
+// POST /api/feedback — User feedback & feature requests (optional screenshot)
+// ══════════════════════════════════════════════════════════════════════════
+app.post('/api/feedback', (req, res) => {
+  const { category, message, email, screenshotDataUrl, appVersion } = req.body || {};
+  if (typeof message !== 'string' || !message.trim()) {
+    return res.status(400).json({ error: 'Feedback message is required.' });
+  }
+  const cleanCategory = category === 'feature' ? 'feature' : 'feedback';
+  const cleanMessage = message.trim().slice(0, 4000);
+  const cleanEmail = typeof email === 'string' ? email.trim().slice(0, 200) : '';
+  const hasScreenshot = typeof screenshotDataUrl === 'string' && screenshotDataUrl.startsWith('data:image/') && screenshotDataUrl.length <= 2_800_000;
+
+  console.log('[Feedback]', JSON.stringify({
+    category: cleanCategory,
+    email: cleanEmail || null,
+    appVersion: typeof appVersion === 'string' ? appVersion.slice(0, 64) : null,
+    hasScreenshot,
+    message: cleanMessage,
+    receivedAt: new Date().toISOString(),
+  }));
+
+  res.json({ ok: true, receivedAt: new Date().toISOString() });
+});
+
 // Reject disallowed CORS origins cleanly with JSON 403
 app.use((err, _req, res, next) => {
   if (err && err.message === 'CORS origin not allowed') {

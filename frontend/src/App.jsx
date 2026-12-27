@@ -11,6 +11,7 @@ import * as db from './services/storage.js';
 import { parseToken, verifyToken } from './services/tokenService.js';
 import * as playBilling from './services/playBilling.js';
 import * as shareService from './services/shareNote.js';
+import * as appUpdate from './services/appUpdate.js';
 import {
   Folder,
   FolderOpen,
@@ -53,7 +54,8 @@ import {
   HelpCircle,
   Wallet,
   Layers,
-  Filter
+  Filter,
+  MessageSquare
 } from 'lucide-react';
 
 const NOTE_REVIEW_OPTIONS = [
@@ -241,7 +243,26 @@ export default function App() {
   const [selectedDate, setSelectedDate] = useState(null);
   const [expandedCategories, setExpandedCategories] = useState({}); // { [root]: boolean }
   const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'implemented' | 'not_implemented' | 'good' | 'bad' | 'no_longer_needed'
+  const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'implemented' | 'not_implemented' | 'good' | 'bad' | 'no_longer_needed' | custom key
+  const [customFilters, setCustomFilters] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('treemind_custom_filters') || '[]');
+      return Array.isArray(saved) ? saved : [];
+    } catch {
+      return [];
+    }
+  });
+  const [showAddFilterModal, setShowAddFilterModal] = useState(false);
+  const [newFilterLabel, setNewFilterLabel] = useState('');
+  const allReviewOptions = useMemo(() => [...NOTE_REVIEW_OPTIONS, ...customFilters], [customFilters]);
+  const [forcedUpdateInfo, setForcedUpdateInfo] = useState(null);
+  const [feedbackCategory, setFeedbackCategory] = useState('feedback');
+  const [feedbackMessage, setFeedbackMessage] = useState('');
+  const [feedbackEmail, setFeedbackEmail] = useState('');
+  const [feedbackScreenshot, setFeedbackScreenshot] = useState('');
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
+  const [feedbackSent, setFeedbackSent] = useState(false);
+  const feedbackFileRef = useRef(null);
   
   // Profile & Credit Balance State
   const [profileName, setProfileName] = useState(() => localStorage.getItem('tm_profile_name') || '');
@@ -462,7 +483,16 @@ export default function App() {
       window.addEventListener('sendIntentReceived', handleIntent);
       
       const stateChangeListener = CapApp.addListener('appStateChange', ({ isActive }) => {
-        if (isActive) handleIntent();
+        if (isActive) {
+          handleIntent();
+          appUpdate.checkForcedAppUpdate().then((res) => {
+            if (res?.updateRequired) setForcedUpdateInfo(res);
+          });
+        }
+      });
+
+      appUpdate.checkForcedAppUpdate().then((res) => {
+        if (res?.updateRequired) setForcedUpdateInfo(res);
       });
 
       CapApp.getInfo().then(info => {
@@ -1561,7 +1591,7 @@ export default function App() {
         if (statusFilter === 'good') return Boolean(flags.good);
         if (statusFilter === 'bad') return Boolean(flags.bad);
         if (statusFilter === 'no_longer_needed') return Boolean(flags.noLongerNeeded);
-        return true;
+        return Boolean(flags[statusFilter]);
       });
     }
 
@@ -1572,6 +1602,74 @@ export default function App() {
       return dateB.localeCompare(dateA);
     });
   }, [notes, activeCategory, searchQuery, statusFilter, fuse]);
+
+  const handleAddCustomFilter = (e) => {
+    e?.preventDefault();
+    const label = newFilterLabel.trim();
+    if (!label) return;
+    const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || `tag_${Date.now()}`;
+    const key = `custom_${slug}`;
+    if (!allReviewOptions.some((opt) => opt.key === key || opt.label.toLowerCase() === label.toLowerCase())) {
+      const next = [...customFilters, { key, label, className: 'flag-implemented' }];
+      setCustomFilters(next);
+      localStorage.setItem('treemind_custom_filters', JSON.stringify(next));
+      setStatusFilter(key);
+    }
+    setNewFilterLabel('');
+    setShowAddFilterModal(false);
+    toast(`Added filter "${label}"`, 'success');
+  };
+
+  const handleFeedbackScreenshot = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      toast('Please choose an image under 2 MB.', 'error');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setFeedbackScreenshot(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSubmitFeedback = async (e) => {
+    e.preventDefault();
+    if (!feedbackMessage.trim()) {
+      toast('Please enter your feedback or feature request.', 'error');
+      return;
+    }
+    setSubmittingFeedback(true);
+    try {
+      const res = await fetch(`${API_URL}/api/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          category: feedbackCategory,
+          message: feedbackMessage.trim(),
+          email: feedbackEmail.trim(),
+          screenshotDataUrl: feedbackScreenshot || undefined,
+          appVersion: appVersion || WEB_APP_VERSION,
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setFeedbackSent(true);
+      setFeedbackMessage('');
+      setFeedbackScreenshot('');
+      toast('Thank you! Feedback submitted.', 'success');
+    } catch {
+      const subject = encodeURIComponent(`TreeMind AI ${feedbackCategory === 'feature' ? 'Feature Request' : 'Feedback'}`);
+      const body = encodeURIComponent(`${feedbackMessage.trim()}\n\nEmail: ${feedbackEmail.trim() || 'N/A'}\nVersion: ${appVersion || WEB_APP_VERSION}`);
+      window.open(`mailto:admin@narayanit.com?subject=${subject}&body=${body}`, '_blank');
+      setFeedbackSent(true);
+      toast('Opened email client to send feedback.', 'success');
+    } finally {
+      setSubmittingFeedback(false);
+    }
+  };
 
   const handleToggleNoteFlag = async (note, flagKey) => {
     if (!note?.id) return;
@@ -1603,7 +1701,7 @@ export default function App() {
         onClick={(e) => e.stopPropagation()}
         style={compact ? { marginBottom: 10 } : undefined}
       >
-        {NOTE_REVIEW_OPTIONS.map((opt) => {
+        {allReviewOptions.map((opt) => {
           const checked = Boolean(flags[opt.key]);
           return (
             <label
@@ -2134,6 +2232,61 @@ export default function App() {
         </div>
       )}
 
+      {/* Forced Update Modal (Android Google Play) */}
+      {forcedUpdateInfo && (
+        <div className="modal-overlay" style={{ zIndex: 10050, background: 'rgba(9, 8, 18, 0.92)' }}>
+          <div className="modal-content" style={{ maxWidth: 420, padding: 28, textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <h3 style={{ fontFamily: 'Outfit', fontSize: 21, fontWeight: 800 }}>Update Required</h3>
+            <p style={{ color: 'var(--text-secondary)', fontSize: 13.5, lineHeight: 1.6 }}>
+              A newer version of <strong>TreeMind AI</strong> is available on Google Play. Your saved notes, folders, and credits stay safe on your device—please update to continue.
+            </p>
+            <button
+              type="button"
+              className="action-btn btn-primary"
+              style={{ justifyContent: 'center', padding: '13px 18px', fontSize: 14.5, fontWeight: 700 }}
+              onClick={() => appUpdate.triggerPlayStoreUpdate()}
+            >
+              <ExternalLink size={16} />
+              <span>Update Now on Google Play</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Add Custom Filter Modal */}
+      {showAddFilterModal && (
+        <div className="modal-overlay" onClick={() => setShowAddFilterModal(false)}>
+          <div className="modal-content" style={{ maxWidth: 380, padding: 24 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <h3 style={{ fontFamily: 'Outfit', fontSize: 17, fontWeight: 700 }}>Add Custom Filter</h3>
+              <button type="button" className="modal-close-btn" onClick={() => setShowAddFilterModal(false)}>
+                <X size={16} />
+              </button>
+            </div>
+            <form onSubmit={handleAddCustomFilter} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <input
+                type="text"
+                className="url-input"
+                placeholder="e.g., Watch Later, High Priority..."
+                value={newFilterLabel}
+                onChange={(e) => setNewFilterLabel(e.target.value)}
+                autoFocus
+                maxLength={32}
+              />
+              <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
+                <button type="button" className="action-btn btn-secondary" onClick={() => setShowAddFilterModal(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="action-btn btn-primary" disabled={!newFilterLabel.trim()}>
+                  <Plus size={14} />
+                  <span>Add Filter</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Launching Screen & First-Time Onboarding */}
       {showLaunch && <LaunchScreen onDone={() => setShowLaunch(false)} />}
       {!showLaunch && showOnboarding && <OnboardingPage onComplete={completeOnboarding} />}
@@ -2459,21 +2612,54 @@ export default function App() {
             )}
 
             {mobileTab === 'home' && (
-              <div className={`status-filter-wrap ${statusFilter !== 'all' ? 'active' : ''}`} title="Filter by note status">
-                <Filter size={14} style={{ flexShrink: 0 }} />
-                <select
-                  aria-label="Filter notes by status"
-                  className="status-filter-select"
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <div className={`status-filter-wrap ${statusFilter !== 'all' ? 'active' : ''}`} title="Filter by note status">
+                  <Filter size={14} style={{ flexShrink: 0 }} />
+                  <select
+                    aria-label="Filter notes by status"
+                    className="status-filter-select"
+                    value={statusFilter}
+                    onChange={(e) => {
+                      if (e.target.value === '__add_custom__') {
+                        setShowAddFilterModal(true);
+                      } else {
+                        setStatusFilter(e.target.value);
+                      }
+                    }}
+                  >
+                    <option value="all">All Status</option>
+                    <option value="implemented">Implemented</option>
+                    <option value="not_implemented">Not Implemented</option>
+                    <option value="good">Good</option>
+                    <option value="bad">Bad</option>
+                    <option value="no_longer_needed">No Longer Needed</option>
+                    {customFilters.map((cf) => (
+                      <option key={cf.key} value={cf.key}>{cf.label}</option>
+                    ))}
+                    <option value="__add_custom__">+ Add Custom Filter...</option>
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  title="Add custom filter"
+                  aria-label="Add custom filter"
+                  onClick={() => setShowAddFilterModal(true)}
+                  style={{
+                    width: 34,
+                    height: 34,
+                    borderRadius: 8,
+                    border: '1px solid var(--border-color)',
+                    background: 'var(--bg-elevated)',
+                    color: 'var(--accent-primary)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                  }}
                 >
-                  <option value="all">All Status</option>
-                  <option value="implemented">Implemented</option>
-                  <option value="not_implemented">Not Implemented</option>
-                  <option value="good">Good</option>
-                  <option value="bad">Bad</option>
-                  <option value="no_longer_needed">No Longer Needed</option>
-                </select>
+                  <Plus size={15} />
+                </button>
               </div>
             )}
 
@@ -2833,7 +3019,8 @@ export default function App() {
                               statusFilter === 'not_implemented' ? 'Not Implemented' :
                               statusFilter === 'good' ? 'Good' :
                               statusFilter === 'bad' ? 'Bad' :
-                              'No Longer Needed'
+                              statusFilter === 'no_longer_needed' ? 'No Longer Needed' :
+                              (customFilters.find((cf) => cf.key === statusFilter)?.label || statusFilter)
                             } (${calendarFilteredNotes.length})`
                           : 'All Processing History'}
                   </h3>
@@ -2985,7 +3172,7 @@ export default function App() {
                             {note.title}
                           </span>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginRight: 12, flexShrink: 0 }}>
-                            {NOTE_REVIEW_OPTIONS.filter(opt => note.reviewFlags?.[opt.key]).map(opt => (
+                            {allReviewOptions.filter(opt => note.reviewFlags?.[opt.key]).map(opt => (
                               <span key={opt.key} className={`note-flag-chip checked ${opt.className}`} style={{ pointerEvents: 'none' }}>
                                 {opt.label}
                               </span>
@@ -3343,6 +3530,108 @@ export default function App() {
                   </form>
                 </>
               )}
+            </div>
+
+            {/* Feedback & Feature Requests Card */}
+            <div className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <div>
+                <h4 style={{ fontSize: 15, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <MessageSquare size={16} color="var(--accent-primary)" /> Feedback &amp; Feature Requests
+                </h4>
+                <p style={{ color: 'var(--text-secondary)', fontSize: 12.5, marginTop: 4, lineHeight: 1.5 }}>
+                  Found an issue or want a new feature? Share your thoughts and optionally attach a screenshot.
+                </p>
+              </div>
+
+              <form onSubmit={handleSubmitFeedback} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className={`action-btn ${feedbackCategory === 'feedback' ? 'btn-primary' : 'btn-secondary'}`}
+                    style={{ flex: 1, justifyContent: 'center', padding: '8px 12px', fontSize: 12.5 }}
+                    onClick={() => setFeedbackCategory('feedback')}
+                  >
+                    App Feedback / Bug
+                  </button>
+                  <button
+                    type="button"
+                    className={`action-btn ${feedbackCategory === 'feature' ? 'btn-primary' : 'btn-secondary'}`}
+                    style={{ flex: 1, justifyContent: 'center', padding: '8px 12px', fontSize: 12.5 }}
+                    onClick={() => setFeedbackCategory('feature')}
+                  >
+                    Feature Request
+                  </button>
+                </div>
+
+                <textarea
+                  className="url-input"
+                  rows={3}
+                  placeholder={feedbackCategory === 'feature' ? 'Describe the feature you would love to see...' : 'Share your feedback or describe any issue...'}
+                  value={feedbackMessage}
+                  onChange={(e) => { setFeedbackMessage(e.target.value); setFeedbackSent(false); }}
+                  style={{ resize: 'vertical', minHeight: 84, fontFamily: 'inherit' }}
+                />
+
+                <input
+                  type="email"
+                  className="url-input"
+                  placeholder="Your email (optional, if you'd like a reply)"
+                  value={feedbackEmail}
+                  onChange={(e) => setFeedbackEmail(e.target.value)}
+                />
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="action-btn btn-secondary"
+                    style={{ padding: '8px 12px', fontSize: 12.5 }}
+                    onClick={() => feedbackFileRef.current?.click()}
+                  >
+                    <Camera size={14} />
+                    <span>{feedbackScreenshot ? 'Change Screenshot' : 'Attach Screenshot (Optional)'}</span>
+                  </button>
+                  {feedbackScreenshot && (
+                    <button
+                      type="button"
+                      className="action-btn btn-secondary"
+                      style={{ padding: '8px 10px', fontSize: 12, color: 'var(--color-danger)' }}
+                      onClick={() => setFeedbackScreenshot('')}
+                    >
+                      Remove
+                    </button>
+                  )}
+                  <input
+                    ref={feedbackFileRef}
+                    type="file"
+                    accept="image/*"
+                    style={{ display: 'none' }}
+                    onChange={handleFeedbackScreenshot}
+                  />
+                </div>
+
+                {feedbackScreenshot && (
+                  <img
+                    src={feedbackScreenshot}
+                    alt="Screenshot preview"
+                    style={{ maxHeight: 150, width: 'auto', alignSelf: 'flex-start', borderRadius: 8, border: '1px solid var(--border-color)' }}
+                  />
+                )}
+
+                <button
+                  type="submit"
+                  className="action-btn btn-primary"
+                  disabled={submittingFeedback || !feedbackMessage.trim()}
+                  style={{ justifyContent: 'center', padding: '11px 16px', fontSize: 13.5, fontWeight: 700 }}
+                >
+                  {submittingFeedback ? 'Sending...' : 'Send Feedback'}
+                </button>
+
+                {feedbackSent && (
+                  <p style={{ fontSize: 12.5, color: '#10b981', fontWeight: 600 }}>
+                    ✓ Thank you! Your feedback has been received.
+                  </p>
+                )}
+              </form>
             </div>
 
             {/* Data Ownership & Local Backup Card */}
