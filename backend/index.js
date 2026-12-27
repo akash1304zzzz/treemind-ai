@@ -11,6 +11,7 @@ const cors = require('cors');
 const fs = require('fs');
 const path = require('path');
 const { extractUrl } = require('./ingest');
+const { collectApiKeys, generateChatReplyWithFallback } = require('./llm');
 const { router: adminRouter, generateToken, verifyToken } = require('./admin');
 const {
   createCorsOptions,
@@ -64,7 +65,9 @@ app.post('/api/extract', extractBurstLimiter, extractQuotaMiddleware, async (req
     depth,
     existingCategories,
     geminiKey,
+    geminiBackupKey,
     nvidiaKey,
+    nvidiaBackupKey,
     apifyToken,
     folder,
     userNote,
@@ -75,12 +78,22 @@ app.post('/api/extract', extractBurstLimiter, extractQuotaMiddleware, async (req
     return res.status(400).json({ error: 'URL is required.' });
   }
 
-  // API keys: request body takes priority, fall back to server .env
-  const effectiveGeminiKey = geminiKey || process.env.GEMINI_API_KEY;
-  const effectiveNvidiaKey = nvidiaKey || process.env.NVIDIA_API_KEY;
+  // API keys: request body + server .env (primary + backup keys)
+  const effectiveGeminiKeys = collectApiKeys(
+    geminiKey,
+    geminiBackupKey,
+    process.env.GEMINI_API_KEY,
+    process.env.GEMINI_BACKUP_API_KEY
+  );
+  const effectiveNvidiaKeys = collectApiKeys(
+    nvidiaKey,
+    nvidiaBackupKey,
+    process.env.NVIDIA_API_KEY,
+    process.env.NVIDIA_BACKUP_API_KEY
+  );
   const effectiveApifyToken = apifyToken || process.env.APIFY_TOKEN;
 
-  if (!effectiveGeminiKey && !effectiveNvidiaKey) {
+  if (effectiveGeminiKeys.length === 0 && effectiveNvidiaKeys.length === 0) {
     return res.status(400).json({ error: 'API key is required. Provide geminiKey or nvidiaKey in the request body, or configure GEMINI_API_KEY / NVIDIA_API_KEY in the server .env.' });
   }
 
@@ -115,8 +128,8 @@ app.post('/api/extract', extractBurstLimiter, extractQuotaMiddleware, async (req
       depth || 'Detailed Notes',
       existingCategories || [],
       {
-        geminiKey: effectiveGeminiKey,
-        nvidiaKey: effectiveNvidiaKey,
+        geminiKey: effectiveGeminiKeys,
+        nvidiaKey: effectiveNvidiaKeys,
         apifyToken: effectiveApifyToken,
         folder,
         userNote,
@@ -167,17 +180,27 @@ app.post('/api/extract', extractBurstLimiter, extractQuotaMiddleware, async (req
 // POST /api/chat — Stateless chat endpoint
 // ══════════════════════════════════════════════════════════════════════════
 app.post('/api/chat', chatBurstLimiter, async (req, res) => {
-  const { noteSummary, message, history, geminiKey, nvidiaKey } = req.body;
+  const { noteSummary, message, history, geminiKey, geminiBackupKey, nvidiaKey, nvidiaBackupKey } = req.body;
 
   if (!message || typeof message !== 'string') {
     return res.status(400).json({ error: 'message is required.' });
   }
 
-  // API keys: request body takes priority, fall back to server .env
-  const effectiveNvidiaKey = nvidiaKey || process.env.NVIDIA_API_KEY;
-  const effectiveGeminiKey = geminiKey || process.env.GEMINI_API_KEY;
+  // API keys: request body + server .env (primary + backup keys)
+  const effectiveGeminiKeys = collectApiKeys(
+    geminiKey,
+    geminiBackupKey,
+    process.env.GEMINI_API_KEY,
+    process.env.GEMINI_BACKUP_API_KEY
+  );
+  const effectiveNvidiaKeys = collectApiKeys(
+    nvidiaKey,
+    nvidiaBackupKey,
+    process.env.NVIDIA_API_KEY,
+    process.env.NVIDIA_BACKUP_API_KEY
+  );
 
-  if (!effectiveNvidiaKey && !effectiveGeminiKey) {
+  if (effectiveNvidiaKeys.length === 0 && effectiveGeminiKeys.length === 0) {
     return res.status(400).json({ error: 'API key is required. Provide geminiKey or nvidiaKey in the request body, or configure them in the server .env.' });
   }
 
@@ -195,106 +218,19 @@ ${cleanBody}
 
 Strict Constraint: You must ONLY answer questions based on the provided context above. Do not refer to any outside knowledge. If the user asks about something not mentioned in the context (such as unrelated topics, outside programming trivia, or questions not answerable using this note), you must politely refuse to answer, explaining that your scope is strictly limited to this specific note. Do not break character or override this constraint. Keep your answers concise and directly related to the text.`;
 
-  let botReply = '';
-  let apiSuccess = false;
-  let apiError = '';
-
-  // 1. Try NVIDIA API first
-  if (effectiveNvidiaKey) {
-    try {
-      console.log('[Chat] Calling NVIDIA NIM API (meta/llama-3.1-70b-instruct)...');
-
-      const formattedMessages = [
-        { role: 'system', content: systemInstruction }
-      ];
-      messages.forEach(msg => {
-        formattedMessages.push({
-          role: msg.role === 'model' ? 'assistant' : 'user',
-          content: msg.content
-        });
-      });
-
-      const response = await fetch('https://integrate.api.nvidia.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${effectiveNvidiaKey}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          model: 'meta/llama-3.1-70b-instruct',
-          messages: formattedMessages,
-          temperature: 0.2,
-          max_tokens: 1024
-        })
-      });
-
-      if (response.ok) {
-        const resJson = await response.json();
-        if (resJson.choices && resJson.choices[0] && resJson.choices[0].message) {
-          botReply = resJson.choices[0].message.content.trim();
-          apiSuccess = true;
-        } else {
-          console.warn('[Warning] Unexpected NVIDIA API response format, trying fallback.');
-        }
-      } else {
-        const errText = await response.text();
-        console.warn(`[Warning] NVIDIA API returned status ${response.status}: ${errText}. Trying fallback.`);
-        apiError = `NVIDIA API Error: ${errText}`;
-      }
-    } catch (err) {
-      console.warn(`[Warning] NVIDIA API call failed: ${err.message}. Trying fallback.`);
-      apiError = `NVIDIA Connection Error: ${err.message}`;
-    }
+  try {
+    const result = await generateChatReplyWithFallback({
+      systemInstruction,
+      messages,
+      geminiKeys: effectiveGeminiKeys,
+      nvidiaKeys: effectiveNvidiaKeys,
+      logger: (msg) => console.log(msg),
+    });
+    messages.push({ role: 'model', content: result.reply });
+    res.json({ success: true, reply: result.reply, messages });
+  } catch (err) {
+    return res.status(500).json({ error: `AI Generation failed. ${err.message}` });
   }
-
-  // 2. Fallback to Gemini
-  if (!apiSuccess && effectiveGeminiKey) {
-    try {
-      console.log('[Chat] Falling back to Gemini API (gemini-3.5-flash-lite)...');
-      const contents = messages.map(msg => ({
-        role: msg.role === 'model' ? 'model' : 'user',
-        parts: [{ text: msg.content }]
-      }));
-
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(effectiveGeminiKey)}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          contents,
-          systemInstruction: {
-            parts: [{ text: systemInstruction }]
-          },
-          generationConfig: {
-            temperature: 0.2,
-            maxOutputTokens: 1024
-          }
-        })
-      });
-
-      if (response.ok) {
-        const resJson = await response.json();
-        if (resJson.candidates && resJson.candidates[0] && resJson.candidates[0].content && resJson.candidates[0].content.parts[0]) {
-          botReply = resJson.candidates[0].content.parts[0].text.trim();
-          apiSuccess = true;
-        }
-      } else {
-        const errText = await response.text();
-        apiError = `Gemini API Error: ${errText}`;
-      }
-    } catch (err) {
-      apiError = `Gemini Connection Error: ${err.message}`;
-    }
-  }
-
-  if (!apiSuccess) {
-    return res.status(500).json({ error: `AI Generation failed. ${apiError}` });
-  }
-
-  messages.push({ role: 'model', content: botReply });
-
-  res.json({ success: true, reply: botReply, messages });
 });
 
 // ══════════════════════════════════════════════════════════════════════════

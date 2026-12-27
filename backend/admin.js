@@ -241,7 +241,9 @@ router.get('/diagnostics', (_req, res) => {
   const adminPwd = getAdminPassword();
   res.json({
     geminiKey: process.env.GEMINI_API_KEY ? 'configured' : 'not configured',
+    geminiBackupKey: process.env.GEMINI_BACKUP_API_KEY ? 'configured' : 'not configured',
     nvidiaKey: process.env.NVIDIA_API_KEY ? 'configured' : 'not configured',
+    nvidiaBackupKey: process.env.NVIDIA_BACKUP_API_KEY ? 'configured' : 'not configured',
     apifyToken: process.env.APIFY_TOKEN ? 'configured' : 'not configured',
     sentryDsn: process.env.SENTRY_DSN ? 'configured' : 'not configured',
     tokenSecret: getTokenSecret() ? 'configured' : 'not configured',

@@ -6,6 +6,7 @@
  */
 
 const { assertSafeUrlWithDns } = require('./security');
+const { collectApiKeys, generateStructuredNoteWithFallback } = require('./llm');
 
 // ── Helper: Sanitize filename ──
 function sanitizeFilename(name) {
@@ -117,39 +118,6 @@ function extractReadableTextFromHtml(html) {
     .replace(/\n{3,}/g, '\n\n')
     .trim()
     .slice(0, 12000);
-}
-
-// ── Helper: Repair missing trailing quotes/braces in LLM JSON output ──
-function repairJson(str) {
-  let trimmed = str.trim();
-  if (!trimmed.endsWith('}')) {
-    const quoteCount = (trimmed.match(/"/g) || []).length;
-    if (quoteCount % 2 !== 0) {
-      trimmed += '"';
-    }
-    if (!trimmed.endsWith('}')) {
-      trimmed += '\n}';
-    }
-  }
-  return trimmed;
-}
-
-// ── Helper: Robust JSON parser for LLM outputs with raw newlines ──
-function parseRobustJson(str) {
-  const repaired = repairJson(str);
-  try {
-    return JSON.parse(repaired);
-  } catch (e) {
-    try {
-      // Escape raw newlines inside double quotes
-      let sanitized = repaired.replace(/"([^"\\]|\\.)*"/g, (match) => {
-        return match.replace(/\r?\n/g, '\\n');
-      });
-      return JSON.parse(sanitized);
-    } catch (e2) {
-      throw new Error(`JSON parse failed: ${e.message} (Sanitization retry failed: ${e2.message})`);
-    }
-  }
 }
 
 // ── Helper: Robust fetch with retry ──
@@ -612,7 +580,16 @@ async function scrapeGenericWebpage(url, { apifyToken, useApify }, logger) {
  * @returns {object} { success, note, error? }
  */
 async function extractUrl(url, depth, existingCategories, options, logger) {
-  const { geminiKey, nvidiaKey, apifyToken, folder, userNote, useApify = false } = options || {};
+  const {
+    geminiKey,
+    geminiBackupKey,
+    nvidiaKey,
+    nvidiaBackupKey,
+    apifyToken,
+    folder,
+    userNote,
+    useApify = false,
+  } = options || {};
 
   if (!url) {
     return { success: false, error: 'URL is required.' };
@@ -624,7 +601,10 @@ async function extractUrl(url, depth, existingCategories, options, logger) {
   }
   url = urlValidation.url;
 
-  if (!geminiKey && !nvidiaKey) {
+  const geminiKeys = collectApiKeys(geminiKey, geminiBackupKey);
+  const nvidiaKeys = collectApiKeys(nvidiaKey, nvidiaBackupKey);
+
+  if (geminiKeys.length === 0 && nvidiaKeys.length === 0) {
     logger(`[Error] Extraction aborted. GEMINI_API_KEY or NVIDIA_API_KEY is required.`);
     return { success: false, error: 'API key is missing. Provide geminiKey or nvidiaKey.' };
   }
@@ -743,83 +723,16 @@ ${sourceDepthGuidance}
 Return the response strictly inside the JSON schema.`;
 
   let responseJson = null;
-  let lastLlmError = null;
-
-  if (nvidiaKey) {
-    try {
-      const modelName = 'meta/llama-3.1-70b-instruct';
-      logger(`[LLM] Calling NVIDIA NIM API (${modelName})...`);
-      const res = await fetchWithRetry('https://integrate.api.nvidia.com/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${nvidiaKey}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          model: modelName,
-          messages: [
-            {
-              role: 'user',
-              content: prompt + "\nRespond strictly in valid JSON format matching this schema:\n{\n  \"title\": \"A clean, concise title for the note (string)\",\n  \"categoryPath\": [\"Category\", \"Subcategory\"] (array of 1-2 strings),\n  \"tags\": [\"tag1\", \"tag2\"] (array of 3-5 strings),\n  \"snippet\": \"A brief 20-30 word summary snippet for the index (string)\",\n  \"markdown\": \"The complete structured note content in Markdown. Do not include YAML frontmatter. (string)\"\n}"
-            }
-          ],
-          temperature: 0.2,
-          max_tokens: 2048
-        })
-      }, 3, 2000, logger);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-
-      const rawContent = data.choices[0].message.content.trim();
-      const jsonMatch = rawContent.match(/```json\s*([\s\S]*?)\s*```/) || rawContent.match(/```\s*([\s\S]*?)\s*```/);
-      const jsonString = jsonMatch ? jsonMatch[1].trim() : rawContent;
-      responseJson = parseRobustJson(jsonString);
-    } catch (e) {
-      lastLlmError = e;
-      logger(`[Warning] NVIDIA NIM failed (${e.message})${geminiKey ? ', falling back to Gemini API...' : ''}`);
-    }
-  }
-
-  if (!responseJson && geminiKey) {
-    try {
-      const geminiModel = 'gemini-3.5-flash-lite';
-      logger(`[LLM] Calling Gemini API (${geminiModel})...`);
-      const res = await fetchWithRetry(`https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: 'OBJECT',
-              properties: {
-                title: { type: 'STRING' },
-                categoryPath: { type: 'ARRAY', items: { type: 'STRING' } },
-                tags: { type: 'ARRAY', items: { type: 'STRING' } },
-                snippet: { type: 'STRING' },
-                markdown: { type: 'STRING' }
-              },
-              required: ['title', 'categoryPath', 'tags', 'snippet', 'markdown']
-            }
-          }
-        })
-      }, 3, 2000, logger);
-      if (!res.ok) {
-        const errBody = await res.text();
-        throw new Error(`HTTP ${res.status}: ${errBody.slice(0, 200)}`);
-      }
-      const data = await res.json();
-      responseJson = parseRobustJson(data.candidates[0].content.parts[0].text);
-    } catch (e) {
-      lastLlmError = e;
-    }
-  }
-
-  if (!responseJson) {
-    const errMsg = lastLlmError ? lastLlmError.message : 'Empty response from LLM API.';
+  try {
+    const llmResult = await generateStructuredNoteWithFallback({
+      prompt,
+      geminiKeys,
+      nvidiaKeys,
+      logger,
+    });
+    responseJson = llmResult.noteJson;
+  } catch (e) {
+    const errMsg = e ? e.message : 'Empty response from LLM API.';
     logger(`[Error] LLM analysis failed: ${errMsg}`);
     return { success: false, error: `LLM analysis failed: ${errMsg}` };
   }

@@ -972,7 +972,7 @@ export async function exportAllData() {
       })
     );
 
-    const SENSITIVE_SETTING_KEYS = new Set(['geminiKey', 'nvidiaKey', 'apifyToken', 'localPin', 'billingPassToken']);
+    const SENSITIVE_SETTING_KEYS = new Set(['geminiKey', 'geminiBackupKey', 'nvidiaKey', 'nvidiaBackupKey', 'apifyToken', 'localPin', 'billingPassToken']);
     const settings = {};
     for (const entry of settingsRecords || []) {
       if (entry && entry.key && !SENSITIVE_SETTING_KEYS.has(entry.key)) {

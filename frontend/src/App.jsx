@@ -6,7 +6,7 @@ import { App as CapApp } from '@capacitor/app';
 import CalendarView from './CalendarView';
 import AdminView from './AdminView';
 import { LaunchScreen, OnboardingPage } from './OnboardingFlow.jsx';
-import { useUI, AutoScrollConsole } from './ui.jsx';
+import { useUI, QueueProgressCard } from './ui.jsx';
 import * as db from './services/storage.js';
 import { parseToken, verifyToken } from './services/tokenService.js';
 import * as playBilling from './services/playBilling.js';
@@ -17,7 +17,6 @@ import {
   Search,
   Plus,
   Play,
-  Clock,
   Settings,
   Lock,
   X,
@@ -25,15 +24,12 @@ import {
   ChevronRight,
   RefreshCw,
   Sliders,
-  CheckCircle,
   Shield,
   FileText,
   Edit2,
   Home,
-  User,
   Camera,
   Grid,
-  Network,
   Sparkles,
   ChevronDown,
   ChevronUp,
@@ -54,14 +50,23 @@ import {
   Share2,
   Copy,
   FileDown,
-  HelpCircle
+  HelpCircle,
+  Wallet,
+  Layers,
+  Filter
 } from 'lucide-react';
 
-const API_BASE = ''; // Proxy-less since Vite serves from same domain in production, but we fallback to port 5000 in dev
+const NOTE_REVIEW_OPTIONS = [
+  { key: 'implemented', label: 'Implemented', className: 'flag-implemented' },
+  { key: 'good', label: 'Good', className: 'flag-good' },
+  { key: 'bad', label: 'Bad', className: 'flag-bad' },
+  { key: 'noLongerNeeded', label: 'No Longer Needed', className: 'flag-noLongerNeeded' },
+];
+
 // Capacitor Android: app runs from local assets, needs explicit backend URL
 const isCapacitor = window.Capacitor !== undefined;
 const CLOUD_URL = 'https://treemind-ai.vercel.app';
-const WEB_APP_VERSION = 'v2.1.3 (Web)';
+const WEB_APP_VERSION = 'v2.1.4 (Web)';
 const PRIVACY_URL = isCapacitor ? `${CLOUD_URL}/privacy.html` : '/privacy.html';
 const TERMS_URL = isCapacitor ? `${CLOUD_URL}/terms.html` : '/terms.html';
 const PURCHASE_FORM_URL = 'https://docs.google.com/forms/d/e/1FAIpQLSc_fMaEkCLeyzSC37D3JwazAQWEn90KiwuqulAFx8jtX3n2BA/viewform';
@@ -236,6 +241,7 @@ export default function App() {
   const [selectedDate, setSelectedDate] = useState(null);
   const [expandedCategories, setExpandedCategories] = useState({}); // { [root]: boolean }
   const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all'); // 'all' | 'implemented' | 'not_implemented' | 'good' | 'bad' | 'no_longer_needed'
   
   // Profile & Credit Balance State
   const [profileName, setProfileName] = useState(() => localStorage.getItem('tm_profile_name') || '');
@@ -292,7 +298,9 @@ export default function App() {
   // Settings State (persisted on device in IndexedDB)
   const [showSettings, setShowSettings] = useState(false);
   const [geminiKey, setGeminiKey] = useState('');
+  const [geminiBackupKey, setGeminiBackupKey] = useState('');
   const [nvidiaKey, setNvidiaKey] = useState('');
+  const [nvidiaBackupKey, setNvidiaBackupKey] = useState('');
   const [apifyToken, setApifyToken] = useState('');
   const [newLocalPin, setNewLocalPin] = useState('');
   const [serverUrl, setServerUrl] = useState(() => localStorage.getItem('treemind_server_url') || '');
@@ -305,9 +313,18 @@ export default function App() {
 
   const [settingsStatus, setSettingsStatus] = useState('');
 
-  // Logs & Ingestion Console State
-  const [showConsole, setShowConsole] = useState(false);
-  const [consoleLogs, setConsoleLogs] = useState('');
+  // Queue Processing Progress State (replaces terminal log console)
+  const [showProgressModal, setShowProgressModal] = useState(false);
+  const [queueProgress, setQueueProgress] = useState({
+    total: 0,
+    current: 0,
+    currentUrl: '',
+    stageIndex: 0,
+    statusText: '',
+    percent: 0,
+    completedCount: 0,
+    failedCount: 0,
+  });
   const [isIngesting, setIsIngesting] = useState(false);
   const [isQueueing, setIsQueueing] = useState(false); // guards the queue-add button against double submits
 
@@ -468,7 +485,9 @@ export default function App() {
         const settings = await db.getAllSettings();
         if (!mounted) return;
         if (settings.geminiKey) setGeminiKey(settings.geminiKey);
+        if (settings.geminiBackupKey) setGeminiBackupKey(settings.geminiBackupKey);
         if (settings.nvidiaKey) setNvidiaKey(settings.nvidiaKey);
+        if (settings.nvidiaBackupKey) setNvidiaBackupKey(settings.nvidiaBackupKey);
         if (settings.apifyToken) setApifyToken(settings.apifyToken);
         if (settings.serverUrl) {
           setServerUrl(settings.serverUrl);
@@ -586,7 +605,9 @@ export default function App() {
           message: text,
           history: existingHistory,
           geminiKey: geminiKey || undefined,
+          geminiBackupKey: geminiBackupKey || undefined,
           nvidiaKey: nvidiaKey || undefined,
+          nvidiaBackupKey: nvidiaBackupKey || undefined,
         })
       });
 
@@ -685,7 +706,7 @@ export default function App() {
     const latestBalance = await db.getCreditBalance();
     setCreditBalance(latestBalance);
     if (!latestBalance.isUnlimited && latestBalance.remaining <= 0) {
-      toast('No summary credits remaining! Redeem a package token or buy more summaries in My Profile.', 'error');
+      toast('No summary credits remaining! Redeem a package token or check Credits & Backup.', 'error');
       return;
     }
 
@@ -709,7 +730,6 @@ export default function App() {
       if (saved) {
         setUrlQueued(true);
         posthog.capture('video_queued', { url: newUrl, depth });
-        setConsoleLogs(prev => prev + `[System] Queued URL locally: ${newUrl} with depth: ${depth}\n`);
         toast('URL added to local queue.', 'success');
         setTimeout(() => { setUrlQueued(false); setNewUrl(''); setShareUserNote(''); fetchData(); }, 1200);
       } else {
@@ -965,7 +985,7 @@ export default function App() {
     const balance = await db.getCreditBalance();
     setCreditBalance(balance);
     if (!balance.isUnlimited && balance.remaining <= 0) {
-      toast('No summary credits left! Upgrade or redeem a code in My Profile to continue.', 'error');
+      toast('No summary credits left! Upgrade or redeem a code in Credits & Backup to continue.', 'error');
       setMobileTab('profile');
       return;
     }
@@ -976,11 +996,20 @@ export default function App() {
       return;
     }
 
+    const totalItems = pendingItems.length;
     setIsIngesting(true);
-    setShowConsole(true);
+    setShowProgressModal(true);
+    setQueueProgress({
+      total: totalItems,
+      current: 1,
+      currentUrl: pendingItems[0].url,
+      stageIndex: 0,
+      statusText: 'Starting queue processing...',
+      percent: 4,
+      completedCount: 0,
+      failedCount: 0,
+    });
     posthog.capture('queue_ingestion_started');
-    const runHeader = `\n════ Extraction run — ${new Date().toLocaleString()} ════\n`;
-    setConsoleLogs(prev => prev + runHeader + `[Ingest] Processing ${pendingItems.length} local queue item(s)...\n`);
 
     const existingCats = Array.from(
       new Set(
@@ -991,6 +1020,46 @@ export default function App() {
     );
 
     let processedSuccess = 0;
+    let processedFailed = 0;
+
+    const updateProgressFromLine = (line, idx, url) => {
+      let stageIndex = 0;
+      let stageWeight = 0.2;
+      let statusText = 'Fetching link & metadata...';
+
+      if (line.includes('[LLM]') || line.includes('switching to backup API') || line.includes('next backup key')) {
+        stageIndex = 1;
+        stageWeight = 0.58;
+        if (line.includes('switching to backup API') || line.includes('next backup key')) {
+          statusText = 'Primary AI busy — switching to backup API...';
+        } else if (line.includes('NVIDIA')) {
+          statusText = 'Synthesizing note with NVIDIA backup AI...';
+        } else {
+          statusText = 'Analyzing content with AI...';
+        }
+      } else if (line.includes('Downloading thumbnail') || line.includes('Extraction complete') || line.includes('[Device]')) {
+        stageIndex = 2;
+        stageWeight = 0.88;
+        statusText = 'Saving note & thumbnail to device...';
+      } else if (line.includes('[Apify]') || line.includes('fallback scraper') || line.includes('GitHub repository') || line.includes('Generic webpage')) {
+        stageIndex = 0;
+        stageWeight = 0.32;
+        statusText = 'Extracting source content...';
+      } else {
+        return;
+      }
+
+      const percent = Math.min(99, Math.max(5, Math.round(((idx + stageWeight) / totalItems) * 100)));
+      setQueueProgress(prev => ({
+        ...prev,
+        total: totalItems,
+        current: idx + 1,
+        currentUrl: url,
+        stageIndex,
+        statusText,
+        percent: Math.max(prev.percent, percent),
+      }));
+    };
 
     try {
       const secHeaders = await playBilling.getRequestSecurityHeaders(API_URL);
@@ -1000,14 +1069,20 @@ export default function App() {
 
         const currentBalance = await db.getCreditBalance();
         if (!currentBalance.isUnlimited && currentBalance.remaining <= 0) {
-          setConsoleLogs(prev => prev + `[Limit] Credit balance exhausted. Stopping queue.\n`);
-          toast('Credits exhausted! Get more credits in My Profile to process remaining items.', 'error');
+          toast('Credits exhausted! Get more credits in Credits & Backup to process remaining items.', 'error');
           break;
         }
 
-        if (idx > 0) {
-          setConsoleLogs(prev => prev + `[Ingest] Processing next item (${idx + 1}/${pendingItems.length})...\n`);
-        }
+        setQueueProgress({
+          total: totalItems,
+          current: idx + 1,
+          currentUrl: item.url,
+          stageIndex: 0,
+          statusText: 'Fetching link & metadata...',
+          percent: Math.max(5, Math.round(((idx + 0.12) / totalItems) * 100)),
+          completedCount: processedSuccess,
+          failedCount: processedFailed,
+        });
 
         try {
           const res = await fetch(`${API_URL}/api/extract`, {
@@ -1022,7 +1097,9 @@ export default function App() {
               depth: item.depth || 'Detailed Notes',
               existingCategories: existingCats,
               geminiKey: geminiKey || undefined,
+              geminiBackupKey: geminiBackupKey || undefined,
               nvidiaKey: nvidiaKey || undefined,
+              nvidiaBackupKey: nvidiaBackupKey || undefined,
               apifyToken: apifyToken || undefined,
               folder: item.folder || undefined,
               userNote: item.userNote || undefined,
@@ -1062,7 +1139,7 @@ export default function App() {
                     console.error('Failed to parse metadata:', e);
                   }
                 } else if (line.trim()) {
-                  setConsoleLogs(prev => prev + line + '\n');
+                  updateProgressFromLine(line, idx, item.url);
                 }
               }
             }
@@ -1072,9 +1149,9 @@ export default function App() {
             if (buffer.startsWith('__METADATA__:')) {
               try {
                 metadata = JSON.parse(buffer.substring(13));
-              } catch (e) {}
+              } catch (_) {}
             } else if (buffer.trim()) {
-              setConsoleLogs(prev => prev + buffer + '\n');
+              updateProgressFromLine(buffer, idx, item.url);
             }
           }
 
@@ -1099,18 +1176,37 @@ export default function App() {
               existingCats.push(catPathStr);
             }
 
-            setConsoleLogs(prev => prev + `[Device] Saved "${extracted.title}" locally to IndexedDB.\n`);
+            setQueueProgress(prev => ({
+              ...prev,
+              stageIndex: 2,
+              statusText: `Saved "${extracted.title}"`,
+              percent: Math.round(((idx + 1) / totalItems) * 100),
+              completedCount: processedSuccess,
+              failedCount: processedFailed,
+            }));
             await fetchData();
           } else {
             const err = metadata ? metadata.error : 'Unknown extraction error (the server may have timed out — try again)';
             await db.markQueueItemFailed(item.id, err);
-            setConsoleLogs(prev => prev + `[Error] Extraction failed: ${err}\n`);
+            processedFailed++;
+            setQueueProgress(prev => ({
+              ...prev,
+              percent: Math.round(((idx + 1) / totalItems) * 100),
+              completedCount: processedSuccess,
+              failedCount: processedFailed,
+            }));
             toast(`Extraction failed: ${err}`, 'error');
             await fetchData();
           }
         } catch (itemErr) {
           await db.markQueueItemFailed(item.id, itemErr.message);
-          setConsoleLogs(prev => prev + `[Error] Item failed: ${itemErr.message}\n`);
+          processedFailed++;
+          setQueueProgress(prev => ({
+            ...prev,
+            percent: Math.round(((idx + 1) / totalItems) * 100),
+            completedCount: processedSuccess,
+            failedCount: processedFailed,
+          }));
           toast(`Failed: ${itemErr.message}`, 'error');
           await fetchData();
         }
@@ -1120,10 +1216,10 @@ export default function App() {
         toast(`Saved ${processedSuccess} note${processedSuccess !== 1 ? 's' : ''} to your device!`, 'success');
       }
     } catch (e) {
-      setConsoleLogs(prev => prev + `[Error] Connection error: ${e.message}\n`);
       toast('Connection error during extraction: ' + e.message, 'error');
     } finally {
       setIsIngesting(false);
+      setShowProgressModal(false);
       await fetchData();
     }
   };
@@ -1231,7 +1327,9 @@ export default function App() {
       await Promise.all([
         db.setSetting('serverUrl', cleanedUrl),
         db.setSetting('geminiKey', geminiKey.trim()),
+        db.setSetting('geminiBackupKey', geminiBackupKey.trim()),
         db.setSetting('nvidiaKey', nvidiaKey.trim()),
+        db.setSetting('nvidiaBackupKey', nvidiaBackupKey.trim()),
         db.setSetting('apifyToken', apifyToken.trim()),
         ...(newLocalPin.trim() ? [db.setSetting('localPin', newLocalPin.trim())] : []),
       ]);
@@ -1258,7 +1356,7 @@ export default function App() {
     }
   };
 
-  // Helper to extract nested categories
+  // Helper to extract nested categories & note counts
   const categoriesMap = useMemo(() => {
     const map = {};
     notes.forEach(note => {
@@ -1273,6 +1371,22 @@ export default function App() {
       }
     });
     return map;
+  }, [notes]);
+
+  const categoryCounts = useMemo(() => {
+    const rootCounts = {};
+    const subCounts = {};
+    notes.forEach(note => {
+      const path = note.categoryPath || ['General'];
+      const root = path[0] || 'General';
+      const sub = path[1] || null;
+      rootCounts[root] = (rootCounts[root] || 0) + 1;
+      if (sub) {
+        const key = `${root}:::${sub}`;
+        subCounts[key] = (subCounts[key] || 0) + 1;
+      }
+    });
+    return { rootCounts, subCounts };
   }, [notes]);
 
   // Get list of unique existing category paths in tree.json
@@ -1438,13 +1552,77 @@ export default function App() {
       list = results.map(r => r.item);
     }
 
+    // Apply review status filter
+    if (statusFilter !== 'all') {
+      list = list.filter(note => {
+        const flags = note.reviewFlags || {};
+        if (statusFilter === 'implemented') return Boolean(flags.implemented);
+        if (statusFilter === 'not_implemented') return !flags.implemented;
+        if (statusFilter === 'good') return Boolean(flags.good);
+        if (statusFilter === 'bad') return Boolean(flags.bad);
+        if (statusFilter === 'no_longer_needed') return Boolean(flags.noLongerNeeded);
+        return true;
+      });
+    }
+
     // Sort newest first (by dateProcessed)
     return list.sort((a, b) => {
       const dateA = a.dateProcessed || '';
       const dateB = b.dateProcessed || '';
       return dateB.localeCompare(dateA);
     });
-  }, [notes, activeCategory, searchQuery, fuse]);
+  }, [notes, activeCategory, searchQuery, statusFilter, fuse]);
+
+  const handleToggleNoteFlag = async (note, flagKey) => {
+    if (!note?.id) return;
+    const prevFlags = note.reviewFlags || {};
+    const nextVal = !prevFlags[flagKey];
+    const nextFlags = {
+      ...prevFlags,
+      [flagKey]: nextVal,
+      ...(flagKey === 'good' && nextVal ? { bad: false } : {}),
+      ...(flagKey === 'bad' && nextVal ? { good: false } : {}),
+    };
+
+    // Optimistic state update
+    setNotes(prev => prev.map(n => (n.id === note.id ? { ...n, reviewFlags: nextFlags } : n)));
+    setSelectedNote(prev => (prev && prev.id === note.id ? { ...prev, reviewFlags: nextFlags } : prev));
+
+    const updated = await db.updateNote(note.id, { reviewFlags: nextFlags });
+    if (!updated) {
+      toast('Failed to save note status.', 'error');
+      await fetchData();
+    }
+  };
+
+  const renderNoteReviewCheckboxes = (note, compact = false) => {
+    const flags = note?.reviewFlags || {};
+    return (
+      <div
+        className="note-review-strip"
+        onClick={(e) => e.stopPropagation()}
+        style={compact ? { marginBottom: 10 } : undefined}
+      >
+        {NOTE_REVIEW_OPTIONS.map((opt) => {
+          const checked = Boolean(flags[opt.key]);
+          return (
+            <label
+              key={opt.key}
+              className={`note-flag-chip ${opt.className} ${checked ? 'checked' : ''}`}
+              style={compact ? undefined : { padding: '4px 10px', fontSize: 12 }}
+            >
+              <input
+                type="checkbox"
+                checked={checked}
+                onChange={() => handleToggleNoteFlag(note, opt.key)}
+              />
+              <span>{opt.label}</span>
+            </label>
+          );
+        })}
+      </div>
+    );
+  };
 
   const calendarFilteredNotes = useMemo(() => {
     if (dashboardView !== 'calendar' || !selectedDate) return filteredNotes;
@@ -1972,205 +2150,258 @@ export default function App() {
           <div className="logo-icon">
             <Sliders size={18} color="#fff" />
           </div>
-          <span className="logo-text">TreeMind AI</span>
+          <div>
+            <span className="logo-text">TreeMind AI</span>
+            <div className="logo-subtitle">Knowledge Vault</div>
+          </div>
         </div>
 
-        {/* Mobile-only Folders page header */}
+        {/* Mobile-only Folders page top header + Dashboard Strip (always visible at top, no scroll) */}
         <div className="folders-page-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <div className="logo-icon" style={{ width: 30, height: 30 }}>
-              <Sliders size={15} color="#fff" />
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <div className="logo-icon" style={{ width: 32, height: 32 }}>
+                <Sliders size={15} color="#fff" />
+              </div>
+              <div>
+                <p style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 17, color: 'var(--text-primary)', lineHeight: 1.2 }}>Folders</p>
+                <p style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 1 }}>Organize your knowledge tree</p>
+              </div>
             </div>
-            <div>
-              <p style={{ fontFamily: 'Outfit', fontWeight: 700, fontSize: 17, color: 'var(--text-primary)', lineHeight: 1.2 }}>TreeMind AI</p>
-              <p style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 1 }}>Folders &amp; Categories</p>
+            <button
+              type="button"
+              onClick={() => setShowSettings(true)}
+              aria-label="Open settings"
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: 10,
+                border: '1px solid var(--border-color)',
+                background: 'var(--bg-deep)',
+                color: 'var(--text-secondary)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+              }}
+            >
+              <Settings size={16} />
+            </button>
+          </div>
+
+          <div className="folders-dashboard-strip">
+            <div className="folders-dashboard-stats">
+              <span className="folders-stat-pill">
+                <FileText size={14} color="var(--accent-primary)" />
+                <span>{notes.length} note{notes.length !== 1 ? 's' : ''}</span>
+              </span>
+              <span className="folders-stat-pill" style={{ color: 'var(--text-secondary)' }}>
+                <Folder size={14} color="var(--color-success)" />
+                <span>{Object.keys(categoriesMap).length} folder{Object.keys(categoriesMap).length !== 1 ? 's' : ''}</span>
+              </span>
             </div>
+            <button
+              type="button"
+              onClick={() => { setActiveCategory(null); setMobileTab('home'); }}
+              style={{
+                background: 'var(--accent-soft)',
+                color: 'var(--accent-primary)',
+                border: '1px solid rgba(79, 70, 229, 0.2)',
+                borderRadius: 999,
+                padding: '5px 11px',
+                fontSize: 11.5,
+                fontWeight: 600,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              Dashboard
+            </button>
           </div>
         </div>
 
         <div className="nav-buttons-container">
-          <button 
+          <button
             className={`cat-btn ${!activeCategory && mobileTab === 'home' ? 'active' : ''}`}
             onClick={() => { setActiveCategory(null); setMobileTab('home'); }}
           >
-            <span>All Notes</span>
-            <FileText size={16} />
+            <span className="cat-btn-left">
+              <FileText size={16} />
+              <span className="cat-btn-label">All Notes</span>
+            </span>
+            <span className="cat-count-pill">{notes.length}</span>
           </button>
 
-          <button 
-            className={`cat-btn ${mobileTab === 'profile' ? 'active' : ''}`}
-            onClick={() => { setActiveCategory(null); setMobileTab('profile'); }}
-          >
-            <span>My Profile</span>
-            <User size={16} />
-          </button>
+          <div className="sidebar-section-label" style={{ marginTop: 10 }}>Categories</div>
 
-          <div style={{ height: '1px', background: 'rgba(255,255,255,0.05)', margin: '8px 0' }} />
+          {Object.keys(categoriesMap).length === 0 ? (
+            <p style={{ fontSize: 12.5, color: 'var(--text-muted)', padding: '10px 12px' }}>
+              No folders yet. Ingest a link or write a note to organize by topic.
+            </p>
+          ) : (
+            Object.keys(categoriesMap).map((root) => {
+              const subs = Array.from(categoriesMap[root]);
+              const isExpanded = !!expandedCategories[root];
+              const isRootActive = activeCategory?.root === root && !activeCategory.sub;
+              const isEditingRoot = editingCategoryPath && editingCategoryPath.length === 1 && editingCategoryPath[0] === root;
+              const rootCount = categoryCounts.rootCounts[root] || 0;
 
-          {Object.keys(categoriesMap).map((root) => {
-            const subs = Array.from(categoriesMap[root]);
-            const isExpanded = !!expandedCategories[root];
-            const isRootActive = activeCategory?.root === root && !activeCategory.sub;
-            const isEditingRoot = editingCategoryPath && editingCategoryPath.length === 1 && editingCategoryPath[0] === root;
-            
-            return (
-              <div key={root} className="cat-group">
-                <div className="cat-row" style={{ alignItems: 'center' }}>
-                  {isEditingRoot ? (
-                    <input
-                      type="text"
-                      className="url-input"
-                      style={{ flexGrow: 1, padding: '8px 12px', fontSize: '13.5px', background: 'var(--bg-deep)', border: '1px solid var(--accent-primary)' }}
-                      value={renameInputValue}
-                      onChange={(e) => setRenameInputValue(e.target.value)}
-                      onBlur={() => submitRenameCategory([root], renameInputValue)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          submitRenameCategory([root], renameInputValue);
-                        } else if (e.key === 'Escape') {
-                          setEditingCategoryPath(null);
-                        }
-                      }}
-                      autoFocus
-                      onClick={(e) => e.stopPropagation()}
-                    />
-                  ) : (
-                    <button 
-                      className={`cat-btn ${isRootActive ? 'active' : ''}`}
-                      style={{ flexGrow: 1 }}
-                      onClick={() => { setActiveCategory({ root, sub: null }); setMobileTab('home'); }}
-                      onDoubleClick={(e) => {
-                        e.stopPropagation();
-                        setEditingCategoryPath([root]);
-                        setRenameInputValue(root);
-                      }}
-                      title="Double click to rename"
-                    >
-                      <span>{root}</span>
-                    </button>
-                  )}
-                  {subs.length > 0 && (
-                    <button 
-                      onClick={() => toggleCategoryExpand(root)}
-                      className="cat-expand-btn"
-                    >
-                      <ChevronRight 
-                        size={14} 
-                        style={{ 
-                          transform: isExpanded ? 'rotate(90deg)' : 'none',
-                          transition: 'transform 0.2s'
-                        }} 
+              return (
+                <div key={root} className="cat-group">
+                  <div className="cat-row">
+                    {isEditingRoot ? (
+                      <input
+                        type="text"
+                        className="url-input"
+                        style={{ flexGrow: 1, padding: '8px 12px', fontSize: '13.5px', minHeight: 38, background: 'var(--bg-elevated)', border: '1px solid var(--accent-primary)' }}
+                        value={renameInputValue}
+                        onChange={(e) => setRenameInputValue(e.target.value)}
+                        onBlur={() => submitRenameCategory([root], renameInputValue)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            submitRenameCategory([root], renameInputValue);
+                          } else if (e.key === 'Escape') {
+                            setEditingCategoryPath(null);
+                          }
+                        }}
+                        autoFocus
+                        onClick={(e) => e.stopPropagation()}
                       />
-                    </button>
+                    ) : (
+                      <button
+                        className={`cat-btn ${isRootActive ? 'active' : ''}`}
+                        style={{ flexGrow: 1 }}
+                        onClick={() => { setActiveCategory({ root, sub: null }); setMobileTab('home'); }}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          setEditingCategoryPath([root]);
+                          setRenameInputValue(root);
+                        }}
+                        title="Double click to rename"
+                      >
+                        <span className="cat-btn-left">
+                          <Folder size={15} />
+                          <span className="cat-btn-label">{root}</span>
+                        </span>
+                        <span className="cat-count-pill">{rootCount}</span>
+                      </button>
+                    )}
+                    {subs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => toggleCategoryExpand(root)}
+                        className="cat-expand-btn"
+                        aria-label={`Toggle ${root} subfolders`}
+                      >
+                        <ChevronRight
+                          size={14}
+                          style={{
+                            transform: isExpanded ? 'rotate(90deg)' : 'none',
+                            transition: 'transform 0.2s'
+                          }}
+                        />
+                      </button>
+                    )}
+                  </div>
+
+                  {isExpanded && subs.length > 0 && (
+                    <div className="sub-cat-container">
+                      {subs.map((sub) => {
+                        const isSubActive = activeCategory?.root === root && activeCategory?.sub === sub;
+                        const isEditingSub = editingCategoryPath && editingCategoryPath.length === 2 && editingCategoryPath[0] === root && editingCategoryPath[1] === sub;
+                        const subCount = categoryCounts.subCounts[`${root}:::${sub}`] || 0;
+
+                        return (
+                          <div key={sub} className="sub-cat-row">
+                            {isEditingSub ? (
+                              <input
+                                type="text"
+                                className="url-input"
+                                style={{ flexGrow: 1, padding: '6px 10px', fontSize: '12.5px', minHeight: 34, background: 'var(--bg-elevated)', border: '1px solid var(--accent-primary)' }}
+                                value={renameInputValue}
+                                onChange={(e) => setRenameInputValue(e.target.value)}
+                                onBlur={() => submitRenameCategory([root, sub], renameInputValue)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    submitRenameCategory([root, sub], renameInputValue);
+                                  } else if (e.key === 'Escape') {
+                                    setEditingCategoryPath(null);
+                                  }
+                                }}
+                                autoFocus
+                                onClick={(e) => e.stopPropagation()}
+                              />
+                            ) : (
+                              <button
+                                className={`sub-cat-btn ${isSubActive ? 'active' : ''}`}
+                                style={{ flexGrow: 1 }}
+                                onClick={() => { setActiveCategory({ root, sub }); setMobileTab('home'); }}
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingCategoryPath([root, sub]);
+                                  setRenameInputValue(sub);
+                                }}
+                                title="Double click to rename"
+                              >
+                                <span className="cat-btn-left">
+                                  <FolderOpen size={13} />
+                                  <span className="cat-btn-label">{sub}</span>
+                                </span>
+                                <span className="cat-count-pill">{subCount}</span>
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   )}
                 </div>
-
-                {isExpanded && subs.length > 0 && (
-                  <div className="sub-cat-container">
-                    {subs.map((sub) => {
-                      const isSubActive = activeCategory?.root === root && activeCategory?.sub === sub;
-                      const isEditingSub = editingCategoryPath && editingCategoryPath.length === 2 && editingCategoryPath[0] === root && editingCategoryPath[1] === sub;
-                      
-                      return (
-                        <div key={sub} className="sub-cat-row" style={{ alignItems: 'center' }}>
-                          {isEditingSub ? (
-                            <input
-                              type="text"
-                              className="url-input"
-                              style={{ flexGrow: 1, padding: '6px 10px', fontSize: '12.5px', background: 'var(--bg-deep)', border: '1px solid var(--accent-primary)' }}
-                              value={renameInputValue}
-                              onChange={(e) => setRenameInputValue(e.target.value)}
-                              onBlur={() => submitRenameCategory([root, sub], renameInputValue)}
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  submitRenameCategory([root, sub], renameInputValue);
-                                } else if (e.key === 'Escape') {
-                                  setEditingCategoryPath(null);
-                                }
-                              }}
-                              autoFocus
-                              onClick={(e) => e.stopPropagation()}
-                            />
-                          ) : (
-                            <button
-                              className={`sub-cat-btn ${isSubActive ? 'active' : ''}`}
-                              style={{ flexGrow: 1 }}
-                              onClick={() => { setActiveCategory({ root, sub }); setMobileTab('home'); }}
-                              onDoubleClick={(e) => {
-                                e.stopPropagation();
-                                setEditingCategoryPath([root, sub]);
-                                setRenameInputValue(sub);
-                              }}
-                              title="Double click to rename"
-                            >
-                              <ChevronRight size={10} />
-                              <span>{sub}</span>
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+              );
+            })
+          )}
         </div>
 
         {/* Sidebar Footer Controls */}
-        <div className="sidebar-footer" style={{ flexDirection: 'column' }}>
-          <div style={{ 
-            fontSize: '11px', 
-            color: 'var(--text-muted)', 
-            display: 'flex', 
-            alignItems: 'center', 
-            gap: '6px', 
-            padding: '6px 12px',
-            background: 'rgba(255, 255, 255, 0.02)',
-            borderRadius: '8px',
-            border: '1px solid rgba(255, 255, 255, 0.03)',
-            justifyContent: 'space-between',
-            width: '100%',
-            boxSizing: 'border-box',
-            marginBottom: '4px'
-          }}>
-            <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: '#10b981', display: 'inline-block' }}></span>
-              <span>On Device</span>
+        <div className="sidebar-footer">
+          <button
+            type="button"
+            className="sidebar-credits-btn"
+            onClick={() => { setActiveCategory(null); setMobileTab('profile'); }}
+            title="Open Credits & Backup"
+          >
+            <span style={{ display: 'flex', alignItems: 'center', gap: '7px', fontWeight: 500 }}>
+              <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: 'var(--color-success)', display: 'inline-block' }}></span>
+              <span>On Device • Credits</span>
             </span>
-            <strong style={{ color: 'var(--accent-primary)' }}>
+            <strong style={{ color: 'var(--accent-primary)', fontVariantNumeric: 'tabular-nums' }}>
               {creditBalance.isUnlimited ? '∞' : `${creditBalance.remaining} left`}
             </strong>
-          </div>
+          </button>
           <div style={{ display: 'flex', gap: '8px', width: '100%' }}>
-            <button 
-              className="action-btn" 
-              style={{ 
-                background: 'rgba(255,255,255,0.03)', 
-                border: '1px solid var(--border-color)',
-                color: 'var(--text-secondary)',
-                flexGrow: 1,
-                justifyContent: 'center',
-                padding: '10px'
-              }}
+            <button
+              type="button"
+              className="action-btn btn-secondary"
+              style={{ flexGrow: 1, padding: '9px 12px', fontSize: 13 }}
               onClick={() => setShowSettings(true)}
             >
-              <Settings size={16} />
+              <Settings size={15} />
               <span>Settings</span>
             </button>
-            
-            <button 
-              className="action-btn" 
-              style={{ 
-                background: 'rgba(239, 68, 68, 0.1)', 
-                border: '1px solid rgba(239, 68, 68, 0.2)',
-                color: '#f87171',
-                padding: '10px'
+
+            <button
+              type="button"
+              className="action-btn"
+              style={{
+                background: 'var(--color-danger-soft)',
+                border: '1px solid rgba(220, 38, 38, 0.2)',
+                color: 'var(--color-danger)',
+                padding: '9px 12px'
               }}
               onClick={handleLockVault}
               title="Lock Device Vault"
+              aria-label="Lock Device Vault"
             >
-              <Lock size={16} />
+              <Lock size={15} />
             </button>
           </div>
         </div>
@@ -2184,11 +2415,11 @@ export default function App() {
             alignItems: 'center',
             gap: '8px',
             padding: '10px 16px',
-            marginBottom: '12px',
+            margin: '12px 16px 0',
             borderRadius: '10px',
-            background: 'rgba(245, 158, 11, 0.12)',
-            border: '1px solid rgba(245, 158, 11, 0.3)',
-            color: '#fbbf24',
+            background: 'var(--color-warning-soft)',
+            border: '1px solid rgba(217, 119, 6, 0.3)',
+            color: '#92400e',
             fontSize: 12.5,
             fontWeight: 500
           }}>
@@ -2196,31 +2427,31 @@ export default function App() {
             <span>You are offline. Saved notes and thumbnails are still available on your device.</span>
           </div>
         )}
-        {/* Header Search */}
+        {/* Header Search & Controls */}
         <header className="header-bar">
           <div>
-            <h2 style={{ fontFamily: 'Outfit', fontSize: 20 }}>
+            <h2 className="header-title">
               {mobileTab === 'queue' ? 'Processing Queue' :
-               mobileTab === 'profile' ? 'Profile & Credits' :
-               activeCategory 
+               mobileTab === 'profile' ? 'Credits & Backup' :
+               activeCategory
                 ? `${activeCategory.root} ${activeCategory.sub ? `› ${activeCategory.sub}` : ''}`
                 : 'Dashboard'}
             </h2>
-            <p style={{ color: 'var(--text-muted)', fontSize: 12 }}>
-              {mobileTab === 'queue' ? `${queue.filter(q => !q.processed && !q.failed).length} pending items` :
-               mobileTab === 'profile' ? `Device-Only Storage • ${creditBalance.isUnlimited ? 'Unlimited' : `${creditBalance.remaining} credits left`}` :
+            <p className="header-subtitle">
+              {mobileTab === 'queue' ? `${queue.filter(q => !q.processed && !q.failed).length} pending • ${queue.filter(q => q.processed).length} completed` :
+               mobileTab === 'profile' ? `Device-Only Vault • ${creditBalance.isUnlimited ? 'Unlimited' : `${creditBalance.remaining} credits left`}` :
                `${notes.length} note${notes.length !== 1 ? 's' : ''} saved on device`}
             </p>
           </div>
 
-          <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'center', width: '100%', maxWidth: 520, margin: '0 auto' }}>
+          <div className="header-controls">
             {mobileTab === 'home' && (
-              <div className="search-container" style={{ flex: '1 1 240px', minWidth: 0 }}>
-                <Search size={18} color="var(--accent-primary)" strokeWidth={2.4} style={{ flexShrink: 0 }} />
-                <input 
-                  type="text" 
-                  className="search-input" 
-                  placeholder="Search notes, tags, snippets..." 
+              <div className="search-container" style={{ flex: '1 1 200px', minWidth: 0 }}>
+                <Search size={16} color="var(--text-muted)" strokeWidth={2.2} style={{ flexShrink: 0 }} />
+                <input
+                  type="text"
+                  className="search-input"
+                  placeholder="Search notes, tags, snippets..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
@@ -2228,85 +2459,144 @@ export default function App() {
             )}
 
             {mobileTab === 'home' && (
-              <div className="view-toggle-container" style={{ display: 'flex', background: 'rgba(255, 255, 255, 0.03)', border: '1px solid rgba(255, 255, 255, 0.06)', borderRadius: '8px', padding: '3px', gap: '2px' }}>
+              <div className={`status-filter-wrap ${statusFilter !== 'all' ? 'active' : ''}`} title="Filter by note status">
+                <Filter size={14} style={{ flexShrink: 0 }} />
+                <select
+                  aria-label="Filter notes by status"
+                  className="status-filter-select"
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                >
+                  <option value="all">All Status</option>
+                  <option value="implemented">Implemented</option>
+                  <option value="not_implemented">Not Implemented</option>
+                  <option value="good">Good</option>
+                  <option value="bad">Bad</option>
+                  <option value="no_longer_needed">No Longer Needed</option>
+                </select>
+              </div>
+            )}
+
+            {mobileTab === 'home' && (
+              <div className="view-toggle-container">
                 <button
+                  type="button"
                   className={`view-toggle-btn ${dashboardView === 'grid' ? 'active' : ''}`}
                   onClick={() => setDashboardView('grid')}
-                  style={{ padding: '6px 12px', border: 'none', display: 'flex', gap: '6px', alignItems: 'center' }}
                 >
                   <Grid size={14} />
                   <span>Grid</span>
                 </button>
                 <button
+                  type="button"
                   className={`view-toggle-btn ${dashboardView === 'calendar' ? 'active' : ''}`}
                   onClick={() => setDashboardView('calendar')}
-                  style={{ padding: '6px 12px', border: 'none', display: 'flex', gap: '6px', alignItems: 'center' }}
                 >
                   <CalendarIcon size={14} />
                   <span>Calendar</span>
                 </button>
               </div>
             )}
-          </div>
-        </header>
-        {/* Minimalist Action Buttons & Drawers (Ingest Link / Write Note) */}
-        {mobileTab === 'home' && (
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', margin: '24px 0', width: '100%', boxSizing: 'border-box' }}>
-            {!showIngestForm && !showNoteComposer ? (
-              <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', justifyContent: 'center' }}>
-                <button 
-                  onClick={() => { setShowIngestForm(true); setShowNoteComposer(false); }}
-                  className="action-btn"
-                  style={{
+
+            {mobileTab !== 'queue' && (
+              <button
+                type="button"
+                className="action-btn btn-secondary"
+                onClick={() => setMobileTab('queue')}
+                style={{ padding: '8px 13px', minHeight: 38, fontSize: 12.5 }}
+                title="Open Processing Queue"
+              >
+                <Layers size={14} color={isIngesting ? 'var(--accent-primary)' : 'currentColor'} />
+                <span>Queue</span>
+                {queue.filter(q => !q.processed && !q.failed).length > 0 && (
+                  <span style={{
                     background: 'var(--accent-primary)',
                     color: '#fff',
-                    borderRadius: '24px',
-                    padding: '14px 28px',
-                    fontSize: '15px',
-                    fontWeight: 600,
-                    boxShadow: 'var(--shadow-md)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    border: 'none',
-                    cursor: 'pointer',
-                    transition: 'all var(--transition-fast)'
-                  }}
+                    borderRadius: 999,
+                    padding: '1px 7px',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    fontVariantNumeric: 'tabular-nums',
+                  }}>
+                    {queue.filter(q => !q.processed && !q.failed).length}
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Minimized Live Progress Banner (shown if processing in background) */}
+        {isIngesting && !showProgressModal && mobileTab !== 'queue' && (
+          <div
+            onClick={() => setShowProgressModal(true)}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') setShowProgressModal(true); }}
+            style={{
+              margin: '12px 32px 0',
+              padding: '10px 16px',
+              borderRadius: 12,
+              background: 'var(--accent-soft)',
+              border: '1px solid rgba(79, 70, 229, 0.25)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 14,
+              cursor: 'pointer',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+              <RefreshCw size={15} className="animate-spin" color="var(--accent-primary)" />
+              <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                {queueProgress.statusText || 'Processing queue...'} ({queueProgress.current}/{queueProgress.total})
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+              <div style={{ width: 96, height: 6, borderRadius: 999, background: 'rgba(79, 70, 229, 0.16)', overflow: 'hidden' }}>
+                <div style={{ width: `${queueProgress.percent}%`, height: '100%', background: 'var(--accent-primary)', transition: 'width 0.3s ease' }} />
+              </div>
+              <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--accent-primary)', fontVariantNumeric: 'tabular-nums' }}>
+                {queueProgress.percent}%
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Action Hub & Drawers (Ingest Link / Write Note) */}
+        {mobileTab === 'home' && (
+          <div className="action-hub">
+            {!showIngestForm && !showNoteComposer ? (
+              <div className="action-hub-pills">
+                <button
+                  type="button"
+                  onClick={() => { setShowIngestForm(true); setShowNoteComposer(false); }}
+                  className="action-btn btn-primary"
+                  style={{ borderRadius: 999, padding: '11px 22px', fontSize: 14 }}
                 >
-                  <Plus size={18} />
+                  <Plus size={17} />
                   <span>Ingest Link</span>
                 </button>
 
-                <button 
+                <button
+                  type="button"
                   onClick={() => { setShowNoteComposer(true); setShowIngestForm(false); }}
-                  className="action-btn"
-                  style={{
-                    background: '#0f172a',
-                    color: '#fff',
-                    borderRadius: '24px',
-                    padding: '14px 28px',
-                    fontSize: '15px',
-                    fontWeight: 600,
-                    boxShadow: 'var(--shadow-md)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    border: 'none',
-                    cursor: 'pointer',
-                    transition: 'all var(--transition-fast)'
-                  }}
+                  className="action-btn btn-secondary"
+                  style={{ borderRadius: 999, padding: '11px 22px', fontSize: 14 }}
                 >
-                  <StickyNote size={17} />
+                  <StickyNote size={16} />
                   <span>Write Note</span>
                 </button>
               </div>
             ) : showIngestForm ? (
-              <section className="paste-container glass-panel" style={{ width: 'calc(100% - 80px)', margin: '0 40px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <section className="paste-container glass-panel">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-                  <span style={{ fontSize: '13px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)' }}>Ingest or Quick Save URL</span>
+                  <span style={{ fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--text-muted)' }}>Ingest or Quick Save URL</span>
                   <button
+                    type="button"
                     onClick={() => setShowIngestForm(false)}
-                    style={{ background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer' }}
+                    aria-label="Close ingest form"
+                    style={{ background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer', padding: 4 }}
                   >
                     <X size={16} />
                   </button>
@@ -2418,14 +2708,16 @@ export default function App() {
                 </div>
               </section>
             ) : (
-              <section className="paste-container glass-panel" style={{ width: 'calc(100% - 80px)', margin: '0 40px', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <section className="paste-container glass-panel">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-                  <span style={{ fontSize: '13px', fontWeight: 700, textTransform: 'uppercase', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <StickyNote size={14} /> Write New Note (No AI • 0 Credits)
                   </span>
                   <button
+                    type="button"
                     onClick={() => setShowNoteComposer(false)}
-                    style={{ background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer' }}
+                    aria-label="Close note composer"
+                    style={{ background: 'transparent', border: 'none', color: 'var(--text-secondary)', cursor: 'pointer', padding: 4 }}
                   >
                     <X size={16} />
                   </button>
@@ -2527,27 +2819,57 @@ export default function App() {
               <div style={{ textAlign: 'center', color: 'var(--text-muted)', marginTop: '40px' }}>
                 Select a date on the calendar to view saved notes.
               </div>
-            ) : (searchQuery.trim().length > 0 || showAllNotes || dashboardView === 'calendar') ? (
+            ) : (searchQuery.trim().length > 0 || statusFilter !== 'all' || showAllNotes || dashboardView === 'calendar') ? (
               <>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', gap: 10, flexWrap: 'wrap' }}>
                   <h3 style={{ fontSize: '15px', fontWeight: 700 }}>
-                    {dashboardView === 'calendar' ? `Notes Saved on ${selectedDate}` : searchQuery ? `Search Results for "${searchQuery}"` : 'All Processing History'}
+                    {dashboardView === 'calendar'
+                      ? `Notes Saved on ${selectedDate}`
+                      : searchQuery
+                        ? `Search Results for "${searchQuery}"`
+                        : statusFilter !== 'all'
+                          ? `Filtered: ${
+                              statusFilter === 'implemented' ? 'Implemented' :
+                              statusFilter === 'not_implemented' ? 'Not Implemented' :
+                              statusFilter === 'good' ? 'Good' :
+                              statusFilter === 'bad' ? 'Bad' :
+                              'No Longer Needed'
+                            } (${calendarFilteredNotes.length})`
+                          : 'All Processing History'}
                   </h3>
-                  {showAllNotes && !searchQuery && dashboardView !== 'calendar' && (
-                    <button 
-                      onClick={() => setShowAllNotes(false)}
-                      style={{
-                        background: 'transparent',
-                        border: 'none',
-                        color: 'var(--accent-primary)',
-                        cursor: 'pointer',
-                        fontSize: '13px',
-                        fontWeight: 600
-                      }}
-                    >
-                      Show Less
-                    </button>
-                  )}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    {statusFilter !== 'all' && (
+                      <button
+                        type="button"
+                        onClick={() => setStatusFilter('all')}
+                        style={{
+                          background: 'transparent',
+                          border: 'none',
+                          color: 'var(--accent-primary)',
+                          cursor: 'pointer',
+                          fontSize: '13px',
+                          fontWeight: 600
+                        }}
+                      >
+                        Clear Filter
+                      </button>
+                    )}
+                    {showAllNotes && !searchQuery && statusFilter === 'all' && dashboardView !== 'calendar' && (
+                      <button
+                        onClick={() => setShowAllNotes(false)}
+                        style={{
+                          background: 'transparent',
+                          border: 'none',
+                          color: 'var(--accent-primary)',
+                          cursor: 'pointer',
+                          fontSize: '13px',
+                          fontWeight: 600
+                        }}
+                      >
+                        Show Less
+                      </button>
+                    )}
+                  </div>
                 </div>
                 
                 {calendarFilteredNotes.length === 0 ? (
@@ -2584,7 +2906,7 @@ export default function App() {
                             </div>
                             
                             <div>
-                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '14px' }}>
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '12px' }}>
                                 {note.tags && note.tags.length > 0 ? (
                                   note.tags.slice(0, 4).map(tag => (
                                     <span key={tag} className="tag-badge" style={{ fontSize: 11 }}>{tag}</span>
@@ -2593,6 +2915,8 @@ export default function App() {
                                   <span style={{ color: 'var(--text-muted)', fontSize: 11, fontStyle: 'italic' }}>No tags</span>
                                 )}
                               </div>
+
+                              {renderNoteReviewCheckboxes(note, true)}
 
                               <div className="clip-footer" style={{ borderTop: '1px solid var(--border-color)', paddingTop: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                 <span className="tag-badge" style={{ background: 'var(--bg-base)', color: 'var(--text-secondary)', maxWidth: '160px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -2657,9 +2981,16 @@ export default function App() {
                           <div style={{ marginRight: '16px', display: 'flex', alignItems: 'center' }}>
                             <IconComponent size={20} color={iconColor} style={{ fill: isYoutube ? 'rgba(186, 26, 26, 0.1)' : 'none' }} />
                           </div>
-                          <span style={{ fontSize: '14.5px', fontWeight: 600, color: 'var(--text-primary)', textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap', flexGrow: 1, marginRight: '16px' }}>
+                          <span style={{ fontSize: '14.5px', fontWeight: 600, color: 'var(--text-primary)', textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap', flexGrow: 1, marginRight: '12px' }}>
                             {note.title}
                           </span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginRight: 12, flexShrink: 0 }}>
+                            {NOTE_REVIEW_OPTIONS.filter(opt => note.reviewFlags?.[opt.key]).map(opt => (
+                              <span key={opt.key} className={`note-flag-chip checked ${opt.className}`} style={{ pointerEvents: 'none' }}>
+                                {opt.label}
+                              </span>
+                            ))}
+                          </div>
                           <span style={{ fontSize: '12px', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>
                             {note.dateProcessed.split(' ')[0]}
                           </span>
@@ -2700,65 +3031,56 @@ export default function App() {
         )}
 
 
-        {/* Mobile Queue View */}
+        {/* Queue View */}
         {mobileTab === 'queue' && (
-          <section className="content-area" style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 style={{ fontSize: 16, fontWeight: 700 }}>Processing Queue</h3>
+          <section className="content-area" style={{ display: 'flex', flexDirection: 'column', gap: '18px', maxWidth: 880, margin: '0 auto', width: '100%' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+              <div>
+                <h3 style={{ fontFamily: 'var(--font-display)', fontSize: 17, fontWeight: 700 }}>Processing Queue</h3>
+                <p style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                  Automatic failover uses your backup NVIDIA API if the primary AI is busy.
+                </p>
+              </div>
               {queue.filter(q => !q.processed && !q.failed).length > 0 && (
                 <button
                   type="button"
-                  className="action-btn"
-                  style={{
-                    background: isIngesting ? '#7c3aed' : 'var(--accent-primary)',
-                    color: '#fff',
-                    padding: '8px 16px'
-                  }}
+                  className="action-btn btn-primary"
                   onClick={triggerIngestion}
                   disabled={isIngesting}
                 >
                   <RefreshCw className={isIngesting ? 'animate-spin' : ''} size={14} />
-                  <span style={{ fontSize: 12 }}>{isIngesting ? 'Processing...' : 'Process Queue'}</span>
+                  <span>{isIngesting ? 'Processing...' : 'Process Queue'}</span>
                 </button>
               )}
             </div>
 
-            {/* Processing status card (when actively ingesting) */}
-            {isIngesting && (
-              <div className="glass-panel" style={{ padding: '20px', border: '1px solid rgba(14, 165, 233, 0.3)', background: 'var(--accent-glow)' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '12px' }}>
-                  <RefreshCw className="animate-spin" size={18} color="var(--accent-primary)" />
-                  <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--accent-primary)' }}>Processing your link...</span>
-                </div>
-                {consoleLogs && (
-                  <AutoScrollConsole text={consoleLogs} style={{ maxHeight: '140px', fontSize: 11 }} />
-                )}
-              </div>
-            )}
+            {/* Progress Bar Card (replaces terminal output when actively ingesting) */}
+            {isIngesting && <QueueProgressCard progress={queueProgress} />}
 
-            {/* Queue List Table */}
+            {/* Queue List */}
             <div className="glass-panel" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <h4 style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-secondary)' }}>Pending Items ({queue.filter(q => !q.processed && !q.failed).length})</h4>
+              <h4 style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-primary)' }}>Pending Items ({queue.filter(q => !q.processed && !q.failed).length})</h4>
 
               {queue.filter(q => !q.processed && !q.failed).length === 0 ? (
-                <p style={{ fontSize: 13, color: 'var(--text-muted)', fontStyle: 'italic', padding: '10px 0' }}>No pending URLs in the queue.</p>
+                <p style={{ fontSize: 13, color: 'var(--text-muted)', padding: '8px 0' }}>No pending URLs in the queue.</p>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   {queue.filter(q => !q.processed && !q.failed).map((item, idx) => (
-                    <div key={item.id || idx} style={{ padding: '12px', background: 'var(--bg-base)', border: '1px solid var(--border-color)', borderRadius: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <div key={item.id || idx} style={{ padding: '12px 14px', background: 'var(--bg-deep)', border: '1px solid var(--border-color)', borderRadius: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <p style={{ fontSize: 13, fontWeight: 600, textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap', color: 'var(--text-primary)' }}>{item.url}</p>
-                        <p style={{ fontSize: 11, color: 'var(--text-muted)' }}>Added: {item.addedTime || 'Recent'} • {item.depth}</p>
+                        <p style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>Added: {item.addedTime || 'Recent'} • {item.depth}</p>
                       </div>
-                      <span className="tag-badge" style={{ background: 'var(--bg-elevated)', color: 'var(--accent-primary)', fontSize: 10 }}>Queued</span>
+                      <span className="tag-badge" style={{ fontSize: 11 }}>Queued</span>
                       {item.id && (
                         <button
                           type="button"
                           onClick={() => handleRemoveQueueItem(item.id)}
                           title="Remove from queue"
-                          style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#ef4444', padding: '4px' }}
+                          aria-label="Remove from queue"
+                          style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-danger)', padding: '6px', display: 'flex' }}
                         >
-                          <Trash2 size={14} />
+                          <Trash2 size={15} />
                         </button>
                       )}
                     </div>
@@ -2768,16 +3090,16 @@ export default function App() {
             </div>
 
             {queue.filter(q => q.failed).length > 0 && (
-              <div className="glass-panel" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '12px', border: '1px solid rgba(239, 68, 68, 0.25)' }}>
-                <h4 style={{ fontSize: 14, fontWeight: 600, color: '#f87171', display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div className="glass-panel" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '12px', border: '1px solid rgba(220, 38, 38, 0.28)' }}>
+                <h4 style={{ fontSize: 14, fontWeight: 700, color: 'var(--color-danger)', display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <AlertTriangle size={15} /> Failed Items ({queue.filter(q => q.failed).length})
                 </h4>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   {queue.filter(q => q.failed).map((item, idx) => (
-                    <div key={item.id || idx} style={{ padding: '12px', background: 'var(--bg-base)', border: '1px solid rgba(239, 68, 68, 0.2)', borderRadius: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <div key={item.id || idx} style={{ padding: '12px 14px', background: 'var(--color-danger-soft)', border: '1px solid rgba(220, 38, 38, 0.2)', borderRadius: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <p style={{ fontSize: 13, fontWeight: 600, textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap', color: 'var(--text-primary)' }}>{item.url}</p>
-                        <p style={{ fontSize: 11, color: '#f87171', marginTop: 2 }}>{item.errorMsg || 'Extraction failed'}</p>
+                        <p style={{ fontSize: 11.5, color: 'var(--color-danger)', marginTop: 2 }}>{item.errorMsg || 'Extraction failed'}</p>
                       </div>
                       {item.id && (
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -2785,7 +3107,7 @@ export default function App() {
                             type="button"
                             onClick={() => handleRetryQueueItem(item.id)}
                             title="Retry item"
-                            style={{ background: 'rgba(139, 92, 246, 0.15)', border: '1px solid rgba(139, 92, 246, 0.3)', borderRadius: '6px', cursor: 'pointer', color: '#c084fc', padding: '5px 8px', display: 'flex', alignItems: 'center', gap: 4, fontSize: 11, fontWeight: 600 }}
+                            style={{ background: 'var(--accent-soft)', border: '1px solid rgba(79, 70, 229, 0.28)', borderRadius: '8px', cursor: 'pointer', color: 'var(--accent-primary)', padding: '6px 10px', display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, fontWeight: 600 }}
                           >
                             <RotateCcw size={12} /> Retry
                           </button>
@@ -2793,9 +3115,10 @@ export default function App() {
                             type="button"
                             onClick={() => handleRemoveQueueItem(item.id)}
                             title="Remove from queue"
-                            style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#ef4444', padding: '4px' }}
+                            aria-label="Remove from queue"
+                            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-danger)', padding: '6px', display: 'flex' }}
                           >
-                            <Trash2 size={14} />
+                            <Trash2 size={15} />
                           </button>
                         </div>
                       )}
@@ -2806,18 +3129,18 @@ export default function App() {
             )}
 
             <div className="glass-panel" style={{ padding: '20px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <h4 style={{ fontSize: 14, fontWeight: 600, color: 'var(--text-secondary)' }}>Recently Processed</h4>
+              <h4 style={{ fontSize: 14, fontWeight: 700, color: 'var(--text-primary)' }}>Recently Processed</h4>
               {queue.filter(q => q.processed).length === 0 ? (
-                <p style={{ fontSize: 13, color: 'var(--text-muted)', fontStyle: 'italic', padding: '10px 0' }}>No processed items in history.</p>
+                <p style={{ fontSize: 13, color: 'var(--text-muted)', padding: '8px 0' }}>No processed items in history.</p>
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '250px', overflowY: 'auto' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '260px', overflowY: 'auto' }}>
                   {queue.filter(q => q.processed).slice(0, 10).map((item, idx) => (
-                    <div key={item.id || idx} style={{ padding: '12px', background: 'var(--bg-base)', border: '1px solid var(--border-color)', borderRadius: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', opacity: 0.75 }}>
-                      <div style={{ minWidth: 0, flex: 1, marginRight: '12px' }}>
-                        <p style={{ fontSize: 13, textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap', color: 'var(--text-secondary)' }}>{item.url}</p>
-                        <p style={{ fontSize: 11, color: 'var(--text-muted)' }}>Processed: {item.processedTime || item.addedTime}</p>
+                    <div key={item.id || idx} style={{ padding: '12px 14px', background: 'var(--bg-deep)', border: '1px solid var(--border-color)', borderRadius: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <p style={{ fontSize: 13, textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap', color: 'var(--text-secondary)', fontWeight: 500 }}>{item.url}</p>
+                        <p style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>Processed: {item.processedTime || item.addedTime}</p>
                       </div>
-                      <span className="tag-badge" style={{ background: 'var(--bg-elevated)', color: '#10b981', fontSize: 10 }}>Success</span>
+                      <span className="tag-badge" style={{ background: 'var(--color-success-soft)', color: 'var(--color-success)', borderColor: 'rgba(5, 150, 105, 0.2)' }}>Success</span>
                     </div>
                   ))}
                 </div>
@@ -2826,11 +3149,11 @@ export default function App() {
           </section>
         )}
 
-        {/* Mobile Profile View */}
+        {/* Credits & Backup View */}
         {mobileTab === 'profile' && (
-          <section className="content-area" style={{ display: 'flex', flexDirection: 'column', gap: '20px', maxWidth: '640px', margin: '0 auto', width: '100%', boxSizing: 'border-box' }}>
+          <section className="content-area" style={{ display: 'flex', flexDirection: 'column', gap: '18px', maxWidth: '680px', margin: '0 auto', width: '100%' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <h3 style={{ fontSize: 18, fontFamily: 'Outfit', fontWeight: 700 }}>My Account &amp; Credits</h3>
+              <h3 style={{ fontSize: 18, fontFamily: 'var(--font-display)', fontWeight: 700 }}>Credits &amp; Vault Backup</h3>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <button
                   type="button"
@@ -2841,9 +3164,9 @@ export default function App() {
                     gap: 6,
                     padding: '6px 12px',
                     borderRadius: 10,
-                    border: '1px solid rgba(139, 92, 246, 0.35)',
-                    background: 'rgba(139, 92, 246, 0.12)',
-                    color: '#c084fc',
+                    border: '1px solid rgba(79, 70, 229, 0.25)',
+                    background: 'var(--accent-soft)',
+                    color: 'var(--accent-primary)',
                     fontSize: 12,
                     fontWeight: 600,
                     cursor: 'pointer',
@@ -2858,61 +3181,62 @@ export default function App() {
 
             {/* Credit Balance Card */}
             <div className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                 <div>
-                  <h4 style={{ fontSize: 16, fontWeight: 600 }}>
+                  <h4 style={{ fontSize: 16, fontWeight: 700 }}>
                     Available Summaries:{' '}
                     <span style={{ color: 'var(--accent-primary)' }}>
                       {creditBalance.isUnlimited ? '∞ Unlimited' : creditBalance.remaining}
                     </span>
                   </h4>
-                  <p style={{ color: 'var(--text-secondary)', fontSize: 12, marginTop: 4 }}>
+                  <p style={{ color: 'var(--text-secondary)', fontSize: 12.5, marginTop: 4 }}>
                     {creditBalance.isUnlimited
                       ? 'Unlimited summary package unlocked on this device.'
                       : `${Math.max(0, creditBalance.freeLimit - creditBalance.freeUsed)} starter free + ${creditBalance.purchasedCredits} purchased credits remaining.`}
                   </p>
                 </div>
-                <span className="tag-badge" style={{ background: 'rgba(139, 92, 246, 0.15)', color: '#c084fc', border: '1px solid rgba(139, 92, 246, 0.3)', fontSize: 11, padding: '4px 12px' }}>
+                <span className="tag-badge" style={{ fontSize: 11.5, padding: '4px 12px' }}>
                   {creditBalance.isUnlimited ? 'Unlimited' : creditBalance.purchasedCredits > 0 ? 'Package Active' : 'Starter Tier'}
                 </span>
               </div>
 
               {!creditBalance.isUnlimited && (
                 <div style={{ marginTop: '4px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginBottom: '6px', fontWeight: 500 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginBottom: '6px', fontWeight: 600 }}>
                     <span>Credits Remaining</span>
-                    <span style={{ color: creditBalance.remaining <= 0 ? '#ef4444' : 'var(--text-primary)' }}>
+                    <span style={{ color: creditBalance.remaining <= 0 ? 'var(--color-danger)' : 'var(--text-primary)', fontVariantNumeric: 'tabular-nums' }}>
                       {creditBalance.remaining} / {creditBalance.total} summaries
                     </span>
                   </div>
-                  <div style={{ width: '100%', height: '8px', background: 'rgba(255,255,255,0.05)', borderRadius: '4px', overflow: 'hidden' }}>
-                    <div 
-                      style={{ 
-                        width: `${Math.min(100, (creditBalance.remaining / Math.max(1, creditBalance.total)) * 100)}%`, 
-                        height: '100%', 
-                        background: creditBalance.remaining <= 0 ? '#ef4444' : 'linear-gradient(90deg, #8b5cf6, #c084fc)',
-                        borderRadius: '4px',
+                  <div style={{ width: '100%', height: '8px', background: 'var(--bg-base)', border: '1px solid var(--border-color)', borderRadius: '999px', overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        width: `${Math.min(100, (creditBalance.remaining / Math.max(1, creditBalance.total)) * 100)}%`,
+                        height: '100%',
+                        background: creditBalance.remaining <= 0 ? 'var(--color-danger)' : 'linear-gradient(90deg, #4f46e5, #0ea5e9)',
+                        borderRadius: '999px',
                         transition: 'width 0.3s ease'
                       }}
                     />
                   </div>
                   {creditBalance.remaining <= 0 && (
-                    <p style={{ color: '#ef4444', fontSize: 12, marginTop: '8px', fontWeight: 500 }}>
-                      ⚠️ You have used all available summaries. {isCapacitor ? 'Choose a credit pack below to continue!' : 'Redeem a promo code or add your own Gemini API key in Settings.'}
+                    <p style={{ color: 'var(--color-danger)', fontSize: 12.5, marginTop: '8px', fontWeight: 500, display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <AlertTriangle size={14} />
+                      <span>You have used all available summaries. {isCapacitor ? 'Choose a credit pack below to continue!' : 'Redeem a promo code or add your own API key in Settings.'}</span>
                     </p>
                   )}
                 </div>
               )}
             </div>
 
-            {/* Upgrade Summary Credits (Google Form Purchase Request) */}
-            <div className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px', background: 'radial-gradient(ellipse at top right, rgba(139, 92, 246, 0.12), transparent)' }}>
+            {/* Upgrade Summary Credits */}
+            <div className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px', background: 'linear-gradient(135deg, rgba(79, 70, 229, 0.05) 0%, rgba(14, 165, 233, 0.04) 100%)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <div>
-                  <h4 style={{ fontSize: 15, fontWeight: 700, color: '#c084fc', display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <h4 style={{ fontSize: 15, fontWeight: 700, color: 'var(--accent-primary)', display: 'flex', alignItems: 'center', gap: 8 }}>
                     <ShoppingBag size={16} /> Upgrade Summary Credits
                   </h4>
-                  <p style={{ color: 'var(--text-secondary)', fontSize: 12, marginTop: 4 }}>
+                  <p style={{ color: 'var(--text-secondary)', fontSize: 12.5, marginTop: 4 }}>
                     Prices shown in local currency ({playBilling.detectLocalCurrency()}). Tap any plan to submit a quick purchase request.
                   </p>
                 </div>
@@ -2920,15 +3244,8 @@ export default function App() {
                   href={PURCHASE_FORM_URL}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="action-btn"
-                  style={{
-                    background: 'linear-gradient(135deg, #8b5cf6 0%, #0ea5e9 100%)',
-                    color: '#fff',
-                    padding: '9px 14px',
-                    fontSize: 12.5,
-                    fontWeight: 700,
-                    textDecoration: 'none',
-                  }}
+                  className="action-btn btn-primary"
+                  style={{ padding: '9px 14px', fontSize: 12.5 }}
                 >
                   <ExternalLink size={13} />
                   <span>Request Upgrade</span>
@@ -2951,8 +3268,8 @@ export default function App() {
                         textAlign: 'left',
                         padding: '14px',
                         borderRadius: '12px',
-                        border: prod.badge ? '1px solid rgba(139, 92, 246, 0.45)' : '1px solid var(--border-color)',
-                        background: prod.badge ? 'rgba(139, 92, 246, 0.1)' : 'var(--bg-base)',
+                        border: prod.badge ? '1px solid rgba(79, 70, 229, 0.35)' : '1px solid var(--border-color)',
+                        background: prod.badge ? 'var(--accent-soft)' : 'var(--bg-elevated)',
                         cursor: isOwnedUnlimited ? 'not-allowed' : 'pointer',
                         display: 'flex',
                         flexDirection: 'column',
@@ -2964,14 +3281,14 @@ export default function App() {
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
                         <span style={{ fontSize: 13.5, fontWeight: 700 }}>{prod.title}</span>
                         {prod.badge && (
-                          <span style={{ fontSize: 10, fontWeight: 700, color: '#c084fc', background: 'rgba(139, 92, 246, 0.2)', padding: '2px 7px', borderRadius: 999 }}>
+                          <span style={{ fontSize: 10, fontWeight: 700, color: 'var(--accent-primary)', background: 'rgba(79, 70, 229, 0.14)', padding: '2px 7px', borderRadius: 999 }}>
                             {prod.badge}
                           </span>
                         )}
                       </div>
-                      <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{prod.subtitle}</span>
+                      <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>{prod.subtitle}</span>
                       <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--accent-primary)', marginTop: 4 }}>
-                        {isOwnedUnlimited ? 'Unlocked ✓' : prod.priceString}
+                        {isOwnedUnlimited ? 'Unlocked' : prod.priceString}
                       </span>
                     </a>
                   );
@@ -2979,7 +3296,7 @@ export default function App() {
               </div>
             </div>
 
-            {/* Redeem Promo / Voucher Code Card (Collapsible on Android) */}
+            {/* Redeem Promo / Voucher Code Card */}
             <div className="glass-panel" style={{ padding: '20px 24px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
               <button
                 type="button"
@@ -2996,7 +3313,7 @@ export default function App() {
                   color: 'var(--text-primary)',
                 }}
               >
-                <span style={{ fontSize: 14, fontWeight: 700, color: '#c084fc', display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--accent-primary)', display: 'flex', alignItems: 'center', gap: 8 }}>
                   <Key size={15} /> {isCapacitor ? 'Have a Promo / Gift Code?' : 'Redeem Package Code'}
                 </span>
                 {isCapacitor ? (showPromoCode ? <ChevronUp size={16} color="var(--text-muted)" /> : <ChevronDown size={16} color="var(--text-muted)" />) : null}
@@ -3014,20 +3331,12 @@ export default function App() {
                       placeholder="TM-50-..."
                       value={redeemCode}
                       onChange={(e) => setRedeemCode(e.target.value)}
-                      style={{ flex: 1, minWidth: '180px', fontFamily: 'monospace' }}
+                      style={{ flex: 1, minWidth: '180px', fontFamily: 'var(--font-mono)' }}
                     />
                     <button
                       type="submit"
-                      className="action-btn"
+                      className="action-btn btn-primary"
                       disabled={redeemingToken || !redeemCode.trim()}
-                      style={{
-                        background: 'linear-gradient(90deg, #8b5cf6, #c084fc)',
-                        border: 'none',
-                        color: '#fff',
-                        padding: '12px 20px',
-                        fontWeight: 600,
-                        opacity: redeemingToken || !redeemCode.trim() ? 0.6 : 1
-                      }}
                     >
                       {redeemingToken ? 'Verifying...' : 'Redeem Code'}
                     </button>
@@ -3039,20 +3348,20 @@ export default function App() {
             {/* Data Ownership & Local Backup Card */}
             <div className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div>
-                <h4 style={{ fontSize: 15, fontWeight: 700 }}>On-Device Storage & Backups</h4>
-                <p style={{ color: 'var(--text-secondary)', fontSize: 12, marginTop: 4, lineHeight: 1.5 }}>
+                <h4 style={{ fontSize: 15, fontWeight: 700 }}>On-Device Storage &amp; Backups</h4>
+                <p style={{ color: 'var(--text-secondary)', fontSize: 12.5, marginTop: 4, lineHeight: 1.5 }}>
                   Your notes, thumbnails, chats, and credits are stored 100% locally on this device — zero cloud database tracking. Export a backup anytime.
                 </p>
               </div>
               <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-                <button type="button" className="action-btn" style={{ flex: 1, justifyContent: 'center', padding: '12px' }} onClick={handleExportData}>
+                <button type="button" className="action-btn" style={{ flex: 1, padding: '11px 14px' }} onClick={handleExportData}>
                   <Download size={15} />
                   <span>Export All Data (JSON)</span>
                 </button>
                 <button
                   type="button"
-                  className="action-btn"
-                  style={{ flex: 1, justifyContent: 'center', padding: '12px', background: 'var(--bg-elevated)', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }}
+                  className="action-btn btn-secondary"
+                  style={{ flex: 1, padding: '11px 14px' }}
                   onClick={() => importInputRef.current?.click()}
                 >
                   <Upload size={15} />
@@ -3068,13 +3377,13 @@ export default function App() {
               </div>
             </div>
 
-            {/* Profile Info Form Card */}
+            {/* Local Preferences Card */}
             <div className="glass-panel" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-              <h4 style={{ fontSize: 15, fontWeight: 700, borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: '8px' }}>
-                Local Profile Preferences
+              <h4 style={{ fontSize: 15, fontWeight: 700, borderBottom: '1px solid var(--border-color)', paddingBottom: '10px' }}>
+                Local Device Preferences
               </h4>
-              
-              <form 
+
+              <form
                 onSubmit={async (e) => {
                   e.preventDefault();
                   localStorage.setItem('tm_profile_name', profileName);
@@ -3085,48 +3394,48 @@ export default function App() {
                   ]);
                   setProfileSavedFlash(true);
                   setTimeout(() => setProfileSavedFlash(false), 2500);
-                }} 
+                }}
                 style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}
               >
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                  <label style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Display Name (Stored Only on This Device)</label>
-                  <input 
-                    type="text" 
-                    className="url-input" 
-                    placeholder="Enter a display name (optional)" 
-                    value={profileName} 
-                    onChange={(e) => setProfileName(e.target.value)} 
-                    style={{ width: '100%', padding: '10px 12px' }}
+                  <label style={{ fontSize: 12.5, color: 'var(--text-secondary)', fontWeight: 600 }}>Display Name (Stored Only on This Device)</label>
+                  <input
+                    type="text"
+                    className="url-input"
+                    placeholder="Enter a display name (optional)"
+                    value={profileName}
+                    onChange={(e) => setProfileName(e.target.value)}
+                    style={{ width: '100%' }}
                   />
                 </div>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <label style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Social Platforms Used</label>
-                  <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', marginTop: '4px' }}>
+                  <label style={{ fontSize: 12.5, color: 'var(--text-secondary)', fontWeight: 600 }}>Platforms Used</label>
+                  <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap', marginTop: '2px' }}>
                     <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: 13 }}>
-                      <input 
-                        type="checkbox" 
-                        checked={!!profilePlatforms.youtube} 
+                      <input
+                        type="checkbox"
+                        checked={!!profilePlatforms.youtube}
                         onChange={(e) => setProfilePlatforms(prev => ({ ...prev, youtube: e.target.checked }))}
-                        style={{ accentColor: '#8b5cf6', width: '16px', height: '16px' }}
+                        style={{ accentColor: 'var(--accent-primary)', width: '16px', height: '16px' }}
                       />
                       <span>YouTube</span>
                     </label>
                     <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: 13 }}>
-                      <input 
-                        type="checkbox" 
-                        checked={!!profilePlatforms.instagram} 
+                      <input
+                        type="checkbox"
+                        checked={!!profilePlatforms.instagram}
                         onChange={(e) => setProfilePlatforms(prev => ({ ...prev, instagram: e.target.checked }))}
-                        style={{ accentColor: '#8b5cf6', width: '16px', height: '16px' }}
+                        style={{ accentColor: 'var(--accent-primary)', width: '16px', height: '16px' }}
                       />
                       <span>Instagram</span>
                     </label>
                     <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: 13 }}>
-                      <input 
-                        type="checkbox" 
-                        checked={!!profilePlatforms.tiktok} 
+                      <input
+                        type="checkbox"
+                        checked={!!profilePlatforms.tiktok}
                         onChange={(e) => setProfilePlatforms(prev => ({ ...prev, tiktok: e.target.checked }))}
-                        style={{ accentColor: '#8b5cf6', width: '16px', height: '16px' }}
+                        style={{ accentColor: 'var(--accent-primary)', width: '16px', height: '16px' }}
                       />
                       <span>TikTok</span>
                     </label>
@@ -3134,12 +3443,12 @@ export default function App() {
                 </div>
 
                 <div style={{ display: 'flex', gap: '12px', alignItems: 'center', marginTop: '4px' }}>
-                  <button type="submit" className="action-btn" style={{ padding: '12px 24px' }}>
-                    Save Profile
+                  <button type="submit" className="action-btn btn-primary" style={{ padding: '11px 22px' }}>
+                    Save Preferences
                   </button>
                   {profileSavedFlash && (
-                    <span style={{ fontSize: 12, color: '#10b981', fontWeight: 600, animation: 'pulse 1.5s infinite' }}>
-                      ✓ Profile settings saved successfully!
+                    <span style={{ fontSize: 12.5, color: 'var(--color-success)', fontWeight: 600 }}>
+                      Saved locally
                     </span>
                   )}
                 </div>
@@ -3148,36 +3457,30 @@ export default function App() {
 
             {/* System Actions Area */}
             <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
-              <button 
-                className="action-btn"
-                style={{
-                  flex: 1,
-                  background: 'var(--bg-elevated)',
-                  border: '1px solid var(--border-color)',
-                  color: 'var(--text-primary)',
-                  justifyContent: 'center',
-                  padding: '12px'
-                }}
+              <button
+                type="button"
+                className="action-btn btn-secondary"
+                style={{ flex: 1, padding: '12px' }}
                 onClick={() => setShowSettings(true)}
               >
-                <Settings size={16} style={{ marginRight: 8 }} />
-                Settings
+                <Settings size={16} />
+                <span>Settings</span>
               </button>
 
-              <button 
+              <button
+                type="button"
                 className="action-btn"
                 style={{
                   flex: 1,
-                  background: 'rgba(239, 68, 68, 0.05)',
-                  border: '1px solid rgba(239, 68, 68, 0.15)',
-                  color: '#ef4444',
-                  justifyContent: 'center',
+                  background: 'var(--color-danger-soft)',
+                  border: '1px solid rgba(220, 38, 38, 0.2)',
+                  color: 'var(--color-danger)',
                   padding: '12px'
                 }}
                 onClick={handleLockVault}
               >
-                <Lock size={16} style={{ marginRight: 8 }} />
-                Lock Vault
+                <Lock size={16} />
+                <span>Lock Vault</span>
               </button>
             </div>
 
@@ -3194,53 +3497,51 @@ export default function App() {
           </section>
         )}
 
-        {/* Processing Modal — replaces the old terminal drawer */}
-        {showConsole && isIngesting && (
-          <div className="modal-overlay" style={{ zIndex: 3500, background: 'rgba(3, 4, 6, 0.7)' }}>
+        {/* Queue Processing Progress Modal — replaces terminal console */}
+        {showProgressModal && isIngesting && (
+          <div className="modal-overlay" style={{ zIndex: 3500 }}>
             <div style={{
-              width: 'min(560px, calc(100vw - 40px))',
-              borderRadius: 16,
+              width: 'min(520px, calc(100vw - 32px))',
+              borderRadius: 18,
               background: 'var(--bg-elevated)',
               border: '1px solid var(--border-color)',
-              boxShadow: '0 20px 60px rgba(0,0,0,0.3)',
+              boxShadow: 'var(--shadow-lg)',
               display: 'flex',
               flexDirection: 'column',
               overflow: 'hidden',
-              animation: 'toastIn 0.3s cubic-bezier(0.16,1,0.3,1)'
+              animation: 'toastIn 0.25s cubic-bezier(0.16,1,0.3,1)'
             }}>
-              {/* Header */}
               <div style={{
                 display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                 padding: '16px 20px', borderBottom: '1px solid var(--border-color)',
-                background: 'var(--bg-base)'
+                background: 'var(--bg-deep)'
               }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <RefreshCw className="animate-spin" size={16} color="var(--accent-primary)" />
-                  <span style={{ fontSize: 14, fontWeight: 600 }}>Processing Video</span>
+                  <Sparkles size={17} color="var(--accent-primary)" />
+                  <span style={{ fontFamily: 'var(--font-display)', fontSize: 15, fontWeight: 700, color: 'var(--text-primary)' }}>
+                    Processing Queue
+                  </span>
                 </div>
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <button
-                    onClick={() => setConsoleLogs('')}
-                    style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', fontSize: 11, fontWeight: 500 }}
-                  >
-                    Clear
-                  </button>
-                  <button
-                    onClick={() => setShowConsole(false)}
-                    style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center' }}
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowProgressModal(false)}
+                  style={{
+                    background: 'var(--bg-elevated)',
+                    border: '1px solid var(--border-color)',
+                    color: 'var(--text-secondary)',
+                    cursor: 'pointer',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    padding: '6px 12px',
+                    borderRadius: 8,
+                  }}
+                >
+                  Run in Background
+                </button>
               </div>
-              {/* Log content */}
-              {consoleLogs ? (
-                <AutoScrollConsole text={consoleLogs} style={{ maxHeight: '320px', flex: 1 }} />
-              ) : (
-                <div style={{ padding: '24px', color: 'var(--text-muted)', fontSize: 13, textAlign: 'center' }}>
-                  Waiting for pipeline output...
-                </div>
-              )}
+              <div style={{ padding: 20 }}>
+                <QueueProgressCard progress={queueProgress} />
+              </div>
             </div>
           </div>
         )}
@@ -3302,6 +3603,13 @@ export default function App() {
                   <X size={20} />
                 </button>
               </div>
+            </div>
+
+            <div className="note-modal-review-bar">
+              <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                Note Status:
+              </span>
+              {renderNoteReviewCheckboxes(selectedNote, false)}
             </div>
 
             <div className="modal-content-split">
@@ -3473,12 +3781,12 @@ export default function App() {
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
                     {/* Tab Navigation */}
-                    <div style={{ display: 'flex', background: 'rgba(255, 255, 255, 0.02)', border: '1px solid rgba(255, 255, 255, 0.05)', borderRadius: '8px', padding: '3px', marginBottom: '16px', gap: '4px' }}>
+                    <div className="view-toggle-container" style={{ display: 'flex', marginBottom: '16px', width: '100%' }}>
                       <button
                         type="button"
                         onClick={() => setChatTab('details')}
                         className={`view-toggle-btn ${chatTab === 'details' ? 'active' : ''}`}
-                        style={{ flex: 1, padding: '8px', border: 'none', fontSize: '13px', fontWeight: 600 }}
+                        style={{ flex: 1, justifyContent: 'center' }}
                       >
                         Source Details
                       </button>
@@ -3486,7 +3794,7 @@ export default function App() {
                         type="button"
                         onClick={() => setChatTab('chat')}
                         className={`view-toggle-btn ${chatTab === 'chat' ? 'active' : ''}`}
-                        style={{ flex: 1, padding: '8px', border: 'none', fontSize: '13px', fontWeight: 600 }}
+                        style={{ flex: 1, justifyContent: 'center' }}
                       >
                         Chat Bot
                       </button>
@@ -3555,34 +3863,38 @@ export default function App() {
                             </code>
                           </div>
                           
-                          <button 
+                          <button
+                            type="button"
                             className="action-btn"
                             style={{
                               width: '100%',
-                              marginTop: '20px',
-                              background: 'var(--accent-glow)',
+                              marginTop: '16px',
+                              background: 'var(--accent-soft)',
                               color: 'var(--accent-primary)',
-                              border: '1px solid var(--accent-primary)',
+                              border: '1px solid rgba(79, 70, 229, 0.28)',
                               justifyContent: 'center'
                             }}
                             onClick={() => setIsEditingMeta(true)}
                           >
-                            ✏️ Edit Classification & Tags
+                            <Edit2 size={14} />
+                            <span>Edit Classification &amp; Tags</span>
                           </button>
-                          <button 
+                          <button
+                            type="button"
                             className="action-btn"
                             style={{
                               width: '100%',
-                              marginTop: '10px',
-                              background: 'rgba(239, 68, 68, 0.08)',
-                              color: '#ef4444',
-                              border: '1px solid rgba(239, 68, 68, 0.25)',
+                              marginTop: '8px',
+                              background: 'var(--color-danger-soft)',
+                              color: 'var(--color-danger)',
+                              border: '1px solid rgba(220, 38, 38, 0.22)',
                               justifyContent: 'center'
                             }}
                             onClick={handleDeleteNote}
                             disabled={deletingNote}
                           >
-                            🗑️ {deletingNote ? 'Deleting...' : 'Delete Note'}
+                            <Trash2 size={14} />
+                            <span>{deletingNote ? 'Deleting...' : 'Delete Note'}</span>
                           </button>
                         </div>
                       </div>
@@ -3910,8 +4222,8 @@ export default function App() {
                     </div>
 
                     <div className="settings-field">
-                      <label>Google Gemini API Key (Optional BYOK)</label>
-                      <input 
+                      <label>Google Gemini API Key (Primary BYOK)</label>
+                      <input
                         type="password"
                         className="url-input"
                         placeholder="Paste your GEMINI_API_KEY (hidden)"
@@ -3925,8 +4237,23 @@ export default function App() {
                     </div>
 
                     <div className="settings-field">
-                      <label>NVIDIA API Key (Optional BYOK)</label>
-                      <input 
+                      <label>Backup Google Gemini API Key (Optional)</label>
+                      <input
+                        type="password"
+                        className="url-input"
+                        placeholder="Optional secondary GEMINI_BACKUP_API_KEY"
+                        autoComplete="off"
+                        spellCheck={false}
+                        onCopy={(e) => e.preventDefault()}
+                        onCut={(e) => e.preventDefault()}
+                        value={geminiBackupKey}
+                        onChange={(e) => setGeminiBackupKey(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="settings-field">
+                      <label>NVIDIA Backup API Key (Optional BYOK)</label>
+                      <input
                         type="password"
                         className="url-input"
                         placeholder="Paste your NVIDIA_API_KEY (hidden)"
@@ -3936,6 +4263,21 @@ export default function App() {
                         onCut={(e) => e.preventDefault()}
                         value={nvidiaKey}
                         onChange={(e) => setNvidiaKey(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="settings-field">
+                      <label>Secondary NVIDIA Backup Key (Optional)</label>
+                      <input
+                        type="password"
+                        className="url-input"
+                        placeholder="Optional NVIDIA_BACKUP_API_KEY"
+                        autoComplete="off"
+                        spellCheck={false}
+                        onCopy={(e) => e.preventDefault()}
+                        onCut={(e) => e.preventDefault()}
+                        value={nvidiaBackupKey}
+                        onChange={(e) => setNvidiaBackupKey(e.target.value)}
                       />
                     </div>
 
@@ -3989,33 +4331,51 @@ export default function App() {
 
       {/* Mobile Bottom Navigation Bar */}
       <nav className="bottom-nav-bar">
-        <button 
+        <button
+          type="button"
           className={`bottom-nav-item ${mobileTab === 'home' ? 'active' : ''}`}
           onClick={() => setMobileTab('home')}
         >
           <Home size={20} />
           <span>Home</span>
         </button>
-        <button 
+        <button
+          type="button"
           className={`bottom-nav-item ${mobileTab === 'folders' ? 'active' : ''}`}
           onClick={() => setMobileTab('folders')}
         >
           <Folder size={20} />
           <span>Folders</span>
         </button>
-        <button 
+        <button
+          type="button"
           className={`bottom-nav-item ${mobileTab === 'queue' ? 'active' : ''}`}
           onClick={() => setMobileTab('queue')}
         >
-          <RefreshCw size={20} />
+          <span style={{ position: 'relative', display: 'inline-flex' }}>
+            <RefreshCw size={20} className={isIngesting ? 'animate-spin' : ''} />
+            {(isIngesting || queue.filter(q => !q.processed && !q.failed).length > 0) && (
+              <span style={{
+                position: 'absolute',
+                top: -2,
+                right: -5,
+                width: 8,
+                height: 8,
+                borderRadius: '50%',
+                background: isIngesting ? 'var(--color-success)' : 'var(--accent-primary)',
+                border: '1.5px solid #fff',
+              }} />
+            )}
+          </span>
           <span>Queue</span>
         </button>
-        <button 
+        <button
+          type="button"
           className={`bottom-nav-item ${mobileTab === 'profile' ? 'active' : ''}`}
           onClick={() => setMobileTab('profile')}
         >
-          <User size={20} />
-          <span>Profile</span>
+          <Wallet size={20} />
+          <span>Credits</span>
         </button>
       </nav>
     </div>
