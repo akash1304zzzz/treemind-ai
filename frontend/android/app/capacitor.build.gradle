@@ -14,6 +14,7 @@ dependencies {
     implementation project(':capacitor-share')
     implementation project(':capacitor-splash-screen')
     implementation project(':capacitor-status-bar')
+    implementation project(':capawesome-capacitor-app-update')
     implementation project(':capgo-native-purchases')
     implementation project(':mindlib-capacitor-send-intent')
 

@@ -93,6 +93,34 @@ async function fetchWithFastFallback(url, options, { fetchFn = fetch, logger = (
   throw lastError || new Error('LLM request failed.');
 }
 
+const SAFETY_FINISH_REASONS = new Set(['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII', 'RECITATION']);
+const REFUSAL_PATTERNS = [
+  /^\s*(i('m| am)\s+(sorry|unable)|i\s+cannot|sorry,?\s+i\s+(can't|cannot)|as an ai\b|this (content|video|request)\s+(violates?|cannot))/i,
+];
+
+function validateStructuredNote(noteJson) {
+  if (!noteJson || typeof noteJson !== 'object') {
+    throw new Error('AI returned an invalid note structure.');
+  }
+  const title = String(noteJson.title || noteJson.Title || '').trim();
+  const markdown = String(noteJson.markdown || noteJson.Markdown || noteJson.content || '').trim();
+  const snippet = String(noteJson.snippet || noteJson.Snippet || '').trim();
+
+  if (!markdown) {
+    throw new Error('AI returned an empty or incomplete summary.');
+  }
+
+  const combinedSample = `${title}\n${snippet}\n${markdown.slice(0, 400)}`;
+  if (REFUSAL_PATTERNS.some((re) => re.test(markdown)) || (markdown.length < 280 && /\b(policy|safety guidelines|cannot assist|cannot summarize|not appropriate)\b/i.test(combinedSample))) {
+    const err = new Error('This content could not be summarized because it triggered AI safety or content guidelines.');
+    err.status = 422;
+    err.isContentBlocked = true;
+    throw err;
+  }
+
+  return noteJson;
+}
+
 async function callGeminiNote({ apiKey, model, prompt, fetchFn, logger }) {
   logger(`[LLM] Calling Gemini API (${model})...`);
   const res = await fetchWithFastFallback(
@@ -122,11 +150,20 @@ async function callGeminiNote({ apiKey, model, prompt, fetchFn, logger }) {
   );
 
   const data = await res.json();
-  const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+  const blockReason = data?.promptFeedback?.blockReason;
+  const candidate = data?.candidates?.[0];
+  const finishReason = candidate?.finishReason;
+  if (blockReason || SAFETY_FINISH_REASONS.has(finishReason)) {
+    const err = new Error(`This content could not be summarized due to AI safety guidelines (${blockReason || finishReason}).`);
+    err.status = 422;
+    err.isContentBlocked = true;
+    throw err;
+  }
+  const text = candidate?.content?.parts?.[0]?.text;
   if (!text) {
     throw new Error('Gemini returned an empty response payload.');
   }
-  return parseRobustJson(text);
+  return validateStructuredNote(parseRobustJson(text));
 }
 
 async function callNvidiaNote({ apiKey, model, prompt, fetchFn, logger }) {
@@ -157,7 +194,14 @@ async function callNvidiaNote({ apiKey, model, prompt, fetchFn, logger }) {
   );
 
   const data = await res.json();
+  const finishReason = data?.choices?.[0]?.finish_reason;
   const rawContent = data?.choices?.[0]?.message?.content?.trim();
+  if (finishReason === 'content_filter') {
+    const err = new Error('This content could not be summarized due to AI safety guidelines.');
+    err.status = 422;
+    err.isContentBlocked = true;
+    throw err;
+  }
   if (!rawContent) {
     throw new Error('NVIDIA NIM returned an empty response payload.');
   }
@@ -165,7 +209,7 @@ async function callNvidiaNote({ apiKey, model, prompt, fetchFn, logger }) {
     rawContent.match(/```json\s*([\s\S]*?)\s*```/) ||
     rawContent.match(/```\s*([\s\S]*?)\s*```/);
   const jsonString = jsonMatch ? jsonMatch[1].trim() : rawContent;
-  return parseRobustJson(jsonString);
+  return validateStructuredNote(parseRobustJson(jsonString));
 }
 
 /**

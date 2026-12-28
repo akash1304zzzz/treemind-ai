@@ -181,9 +181,38 @@ async function getYouTubeMetadataFallback(url, logger) {
       parsedTitle = `YouTube Video ${videoId ? `(${videoId})` : ''}`;
     }
 
+    const shortDesc = descMatch ? decodeHtmlEntities(descMatch[1]) : '';
+    let transcriptText = '';
+    try {
+      const tracksMatch = html.match(/"captionTracks":\s*(\[[\s\S]*?\])/);
+      if (tracksMatch) {
+        const tracks = JSON.parse(tracksMatch[1]);
+        const track = tracks.find((t) => t.languageCode === 'en') || tracks.find((t) => t.languageCode?.startsWith('en')) || tracks[0];
+        if (track?.baseUrl) {
+          const capRes = await fetchWithRetry(track.baseUrl, {}, 2, 1000, logger);
+          if (capRes.ok) {
+            const capXml = await capRes.text();
+            const textParts = Array.from(capXml.matchAll(/<text[^>]*>([\s\S]*?)<\/text>/g))
+              .map((m) => decodeHtmlEntities(m[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim())
+              .filter(Boolean);
+            if (textParts.length > 0) {
+              transcriptText = textParts.join(' ').slice(0, 24000);
+              logger(`[Ingest] Extracted ${transcriptText.length} chars of YouTube transcript for long-form analysis.`);
+            }
+          }
+        }
+      }
+    } catch (capErr) {
+      logger(`[Info] YouTube caption track extraction skipped: ${capErr.message}`);
+    }
+
+    const combinedDescription = transcriptText
+      ? `${shortDesc ? `Video Description:\n${shortDesc}\n\n` : ''}Video Transcript:\n${transcriptText}`
+      : shortDesc;
+
     const meta = {
       title: parsedTitle,
-      description: descMatch ? decodeHtmlEntities(descMatch[1]) : '',
+      description: combinedDescription,
       displayUrl: thumbMatch ? thumbMatch[1] : (videoId ? `https://img.youtube.com/vi/${videoId}/hqdefault.jpg` : ''),
       ownerUsername: 'YouTube Creator'
     };

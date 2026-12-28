@@ -1543,8 +1543,20 @@ textarea:focus-visible {
   }
 
   .main-dashboard {
+    flex: 1;
+    min-height: 0;
     height: 100%;
     overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+    overscroll-behavior-y: contain;
+  }
+
+  .content-area {
+    flex-grow: 0;
+    flex-shrink: 0;
+    overflow-y: visible;
+    padding-bottom: 92px;
   }
 
   .header-bar {

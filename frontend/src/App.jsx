@@ -68,7 +68,7 @@ const NOTE_REVIEW_OPTIONS = [
 // Capacitor Android: app runs from local assets, needs explicit backend URL
 const isCapacitor = window.Capacitor !== undefined;
 const CLOUD_URL = 'https://treemind-ai.vercel.app';
-const WEB_APP_VERSION = 'v2.1.4 (Web)';
+const WEB_APP_VERSION = 'v2.1.5 (Web)';
 const PRIVACY_URL = isCapacitor ? `${CLOUD_URL}/privacy.html` : '/privacy.html';
 const TERMS_URL = isCapacitor ? `${CLOUD_URL}/terms.html` : '/terms.html';
 const PURCHASE_FORM_URL = 'https://docs.google.com/forms/d/e/1FAIpQLSc_fMaEkCLeyzSC37D3JwazAQWEn90KiwuqulAFx8jtX3n2BA/viewform';
