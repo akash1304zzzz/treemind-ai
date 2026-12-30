@@ -172,3 +172,18 @@ test('Express API enforces CORS, nonce issuance, billing input validation, and r
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('saveFeedbackEntry and listFeedbackEntries persist feedback and feature requests', async () => {
+  const { saveFeedbackEntry, listFeedbackEntries } = require('../security');
+  const saved = await saveFeedbackEntry({
+    category: 'feature',
+    message: 'Add dark mode toggle in quick bar',
+    email: 'user@example.com',
+    appVersion: '2.1.5',
+  });
+  assert.ok(saved.id);
+  assert.equal(saved.category, 'feature');
+
+  const items = await listFeedbackEntries(10);
+  assert.ok(items.some((item) => item.id === saved.id && item.message === 'Add dark mode toggle in quick bar'));
+});

@@ -519,6 +519,63 @@ async function extractQuotaMiddleware(req, res, next) {
   return next();
 }
 
+const memoryFeedbackStore = [];
+const FEEDBACK_REDIS_KEY = 'treemind:feedback';
+const MAX_FEEDBACK_ITEMS = 200;
+
+async function saveFeedbackEntry(entry) {
+  const normalized = {
+    id: entry.id || `fb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    category: entry.category === 'feature' ? 'feature' : 'feedback',
+    message: String(entry.message || '').trim().slice(0, 4000),
+    email: entry.email ? String(entry.email).trim().slice(0, 200) : null,
+    appVersion: entry.appVersion ? String(entry.appVersion).trim().slice(0, 64) : null,
+    hasScreenshot: Boolean(entry.hasScreenshot),
+    screenshotDataUrl: typeof entry.screenshotDataUrl === 'string' && entry.screenshotDataUrl.startsWith('data:image/') && entry.screenshotDataUrl.length <= 2_800_000
+      ? entry.screenshotDataUrl
+      : undefined,
+    receivedAt: entry.receivedAt || new Date().toISOString(),
+  };
+
+  if (hasUpstashConfig()) {
+    try {
+      await upstashPipeline([
+        ['LPUSH', FEEDBACK_REDIS_KEY, JSON.stringify(normalized)],
+        ['LTRIM', FEEDBACK_REDIS_KEY, 0, MAX_FEEDBACK_ITEMS - 1],
+      ]);
+      return normalized;
+    } catch (err) {
+      console.warn('[Feedback] Upstash Redis save failed, falling back to memory:', err.message);
+    }
+  }
+
+  memoryFeedbackStore.unshift(normalized);
+  if (memoryFeedbackStore.length > MAX_FEEDBACK_ITEMS) {
+    memoryFeedbackStore.length = MAX_FEEDBACK_ITEMS;
+  }
+  return normalized;
+}
+
+async function listFeedbackEntries(limit = 50) {
+  const safeLimit = Math.max(1, Math.min(MAX_FEEDBACK_ITEMS, Number(limit) || 50));
+  if (hasUpstashConfig()) {
+    try {
+      const results = await upstashPipeline([
+        ['LRANGE', FEEDBACK_REDIS_KEY, 0, safeLimit - 1],
+      ]);
+      const rawList = Array.isArray(results?.[0]?.result) ? results[0].result : [];
+      return rawList
+        .map((item) => {
+          try { return typeof item === 'string' ? JSON.parse(item) : item; } catch { return null; }
+        })
+        .filter(Boolean);
+    } catch (err) {
+      console.warn('[Feedback] Upstash Redis list failed, falling back to memory:', err.message);
+    }
+  }
+  return memoryFeedbackStore.slice(0, safeLimit);
+}
+
 module.exports = {
   DEFAULT_ADMIN_PASSWORD,
   DEFAULT_TOKEN_SECRET,
@@ -543,4 +600,6 @@ module.exports = {
   issueBillingPassToken,
   verifyBillingPassToken,
   extractQuotaMiddleware,
+  saveFeedbackEntry,
+  listFeedbackEntries,
 };

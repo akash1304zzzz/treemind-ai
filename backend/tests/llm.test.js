@@ -123,3 +123,55 @@ test('generateChatReplyWithFallback falls back from Gemini failure to NVIDIA key
   assert.equal(result.reply, 'Answer from NVIDIA backup.');
   assert.equal(result.provider, 'Backup NVIDIA');
 });
+
+test('generateStructuredNoteWithFallback passes youtubeUrl fileData to Gemini and retries text-only on 400', async () => {
+  const bodies = [];
+  const mockFetch = async (_url, options) => {
+    const parsedBody = JSON.parse(options.body);
+    bodies.push(parsedBody);
+    const hasFileData = parsedBody.contents[0].parts.some((p) => p.fileData);
+    if (hasFileData) {
+      return {
+        ok: false,
+        status: 400,
+        text: async () => 'fileData not supported',
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    title: 'Text Fallback Note',
+                    categoryPath: ['AI'],
+                    tags: ['youtube'],
+                    snippet: 'Summary from fallback.',
+                    markdown: '## Overview\nSummary from fallback.',
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    };
+  };
+
+  const result = await generateStructuredNoteWithFallback({
+    prompt: 'Summarize video',
+    youtubeUrl: 'https://www.youtube.com/watch?v=aircAruvnKk',
+    geminiKeys: ['gemini-key'],
+    nvidiaKeys: [],
+    fetchFn: mockFetch,
+  });
+
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0].contents[0].parts[0].fileData.fileUri, 'https://www.youtube.com/watch?v=aircAruvnKk');
+  assert.equal(bodies[1].contents[0].parts.length, 1);
+  assert.equal(result.noteJson.title, 'Text Fallback Note');
+});

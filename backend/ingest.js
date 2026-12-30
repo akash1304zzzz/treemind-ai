@@ -156,72 +156,193 @@ async function downloadImageToBuffer(url, logger) {
   }
 }
 
-// ── Helper: Fallback metadata scraper for YouTube ──
-async function getYouTubeMetadataFallback(url, logger) {
+// ── Helpers: YouTube ID, boilerplate detection, and metadata/transcript extraction ──
+const GENERIC_YOUTUBE_DESCRIPTIONS = [
+  /enjoy the videos and music you love,\s*upload original content/i,
+  /share your videos with friends,\s*family,\s*and the world/i,
+];
+
+function extractYouTubeVideoId(url) {
+  const match = String(url || '').match(/(?:v=|\/shorts\/|\/embed\/|\/v\/|\/live\/|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
+  return match ? match[1] : '';
+}
+
+function isGenericYouTubeBoilerplate(text) {
+  const clean = String(text || '').trim();
+  if (!clean) return true;
+  return GENERIC_YOUTUBE_DESCRIPTIONS.some((re) => re.test(clean));
+}
+
+function extractJsonObjectAfter(source, marker) {
+  const idx = source.indexOf(marker);
+  if (idx === -1) return null;
+  const start = source.indexOf('{', idx + marker.length);
+  if (start === -1) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < source.length; i++) {
+    const ch = source[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth === 0) {
+        try {
+          return JSON.parse(source.slice(start, i + 1));
+        } catch {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function extractApifyYouTubeSubtitles(resItem) {
+  if (!resItem || typeof resItem !== 'object') return '';
+  if (typeof resItem.transcript === 'string' && resItem.transcript.trim()) {
+    return resItem.transcript.trim().slice(0, 24000);
+  }
+  if (typeof resItem.subtitles === 'string' && resItem.subtitles.trim()) {
+    return resItem.subtitles.trim().slice(0, 24000);
+  }
+  if (Array.isArray(resItem.subtitles)) {
+    const enSub = resItem.subtitles.find((s) => s?.language === 'en' || s?.languageCode === 'en') || resItem.subtitles[0];
+    const text = enSub?.plaintext || enSub?.srt || enSub?.text || '';
+    if (typeof text === 'string' && text.trim()) {
+      return text.trim().slice(0, 24000);
+    }
+  }
+  if (typeof resItem.text === 'string' && resItem.text.trim()) {
+    return resItem.text.trim().slice(0, 24000);
+  }
+  return '';
+}
+
+async function getYouTubeMetadataFallback(url, logger, fetchFn = fetchWithRetry) {
+  const videoId = extractYouTubeVideoId(url);
+  const canonicalUrl = videoId ? `https://www.youtube.com/watch?v=${videoId}` : url;
+
+  let parsedTitle = '';
+  let shortDesc = '';
+  let displayUrl = videoId ? `https://img.youtube.com/vi/${videoId}/hqdefault.jpg` : '';
+  let ownerUsername = 'YouTube Creator';
+  let transcriptText = '';
+
   try {
     logger(`[Ingest] Running native fallback scraper for YouTube: ${url}`);
-    const res = await fetchWithRetry(url, {
+    const res = await fetchFn(url, {
       headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        'Accept-Language': 'en-US,en;q=0.9',
       }
     }, 3, 2000, logger);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const html = await res.text();
 
+    const playerResponse = extractJsonObjectAfter(html, 'ytInitialPlayerResponse =');
+    const videoDetails = playerResponse?.videoDetails || {};
+
     const titleMatch = html.match(/<meta property="og:title" content="([^"]+)"/) || html.match(/<title>([^<]+)<\/title>/);
     const descMatch = html.match(/<meta property="og:description" content="([^"]+)"/) || html.match(/<meta name="description" content="([^"]+)"/);
     const thumbMatch = html.match(/<meta property="og:image" content="([^"]+)"/) || html.match(/<link rel="image_src" href="([^"]+)"/);
 
-    // Extract video ID for fallback thumbnail
-    const videoIdMatch = url.match(/(?:v=|\/shorts\/|\/embed\/|\/v\/|youtu\.be\/)([a-zA-Z0-9_-]{11})/);
-    const videoId = videoIdMatch ? videoIdMatch[1] : '';
-
-    let parsedTitle = titleMatch ? decodeHtmlEntities(titleMatch[1]).trim() : 'YouTube Video';
+    parsedTitle = (videoDetails.title || (titleMatch ? decodeHtmlEntities(titleMatch[1]) : '')).trim();
     if (!parsedTitle || parsedTitle.toLowerCase() === 'youtube' || parsedTitle === ' - YouTube' || parsedTitle.toLowerCase() === 'youtube video') {
-      parsedTitle = `YouTube Video ${videoId ? `(${videoId})` : ''}`;
+      parsedTitle = '';
     }
 
-    const shortDesc = descMatch ? decodeHtmlEntities(descMatch[1]) : '';
-    let transcriptText = '';
+    if (videoDetails.author && String(videoDetails.author).trim()) {
+      ownerUsername = String(videoDetails.author).trim();
+    }
+
+    const rawDesc = videoDetails.shortDescription
+      ? String(videoDetails.shortDescription).trim()
+      : (descMatch ? decodeHtmlEntities(descMatch[1]).trim() : '');
+    shortDesc = isGenericYouTubeBoilerplate(rawDesc) ? '' : rawDesc;
+
+    if (thumbMatch?.[1]) {
+      displayUrl = thumbMatch[1];
+    }
+
     try {
-      const tracksMatch = html.match(/"captionTracks":\s*(\[[\s\S]*?\])/);
-      if (tracksMatch) {
-        const tracks = JSON.parse(tracksMatch[1]);
-        const track = tracks.find((t) => t.languageCode === 'en') || tracks.find((t) => t.languageCode?.startsWith('en')) || tracks[0];
-        if (track?.baseUrl) {
-          const capRes = await fetchWithRetry(track.baseUrl, {}, 2, 1000, logger);
-          if (capRes.ok) {
-            const capXml = await capRes.text();
-            const textParts = Array.from(capXml.matchAll(/<text[^>]*>([\s\S]*?)<\/text>/g))
-              .map((m) => decodeHtmlEntities(m[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim())
-              .filter(Boolean);
-            if (textParts.length > 0) {
-              transcriptText = textParts.join(' ').slice(0, 24000);
-              logger(`[Ingest] Extracted ${transcriptText.length} chars of YouTube transcript for long-form analysis.`);
-            }
+      const playerTracks = playerResponse?.captions?.playerCaptionsTracklistRenderer?.captionTracks;
+      const tracksMatch = !playerTracks ? html.match(/"captionTracks":\s*(\[[\s\S]*?\])/) : null;
+      const tracks = Array.isArray(playerTracks) ? playerTracks : (tracksMatch ? JSON.parse(tracksMatch[1]) : []);
+      const track = tracks.find((t) => t.languageCode === 'en') || tracks.find((t) => t.languageCode?.startsWith('en')) || tracks[0];
+      if (track?.baseUrl) {
+        const capRes = await fetchFn(track.baseUrl, {}, 2, 1000, logger);
+        if (capRes.ok) {
+          const capXml = await capRes.text();
+          const textParts = Array.from(capXml.matchAll(/<text[^>]*>([\s\S]*?)<\/text>/g))
+            .map((m) => decodeHtmlEntities(m[1].replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim())
+            .filter(Boolean);
+          if (textParts.length > 0) {
+            transcriptText = textParts.join(' ').slice(0, 24000);
+            logger(`[Ingest] Extracted ${transcriptText.length} chars of YouTube transcript for long-form analysis.`);
           }
         }
       }
     } catch (capErr) {
       logger(`[Info] YouTube caption track extraction skipped: ${capErr.message}`);
     }
-
-    const combinedDescription = transcriptText
-      ? `${shortDesc ? `Video Description:\n${shortDesc}\n\n` : ''}Video Transcript:\n${transcriptText}`
-      : shortDesc;
-
-    const meta = {
-      title: parsedTitle,
-      description: combinedDescription,
-      displayUrl: thumbMatch ? thumbMatch[1] : (videoId ? `https://img.youtube.com/vi/${videoId}/hqdefault.jpg` : ''),
-      ownerUsername: 'YouTube Creator'
-    };
-    logger(`[Ingest] Successfully scraped fallback YouTube metadata: "${meta.title}"`);
-    return meta;
   } catch (e) {
-    logger(`[Warning] YouTube fallback scraping failed: ${e.message}`);
-    return null;
+    logger(`[Warning] YouTube HTML scraping failed: ${e.message}`);
   }
+
+  // Fallback to YouTube oEmbed when title or creator is missing (e.g. consent/bot-check HTML on cloud IPs)
+  if ((!parsedTitle || ownerUsername === 'YouTube Creator') && videoId) {
+    try {
+      const oembedRes = await fetchFn(
+        `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`,
+        {},
+        2,
+        1000,
+        logger
+      );
+      if (oembedRes.ok) {
+        const oembed = await oembedRes.json();
+        if (!parsedTitle && oembed?.title) parsedTitle = String(oembed.title).trim();
+        if (ownerUsername === 'YouTube Creator' && oembed?.author_name) ownerUsername = String(oembed.author_name).trim();
+        if (!displayUrl && oembed?.thumbnail_url) displayUrl = String(oembed.thumbnail_url).trim();
+      }
+    } catch (oembedErr) {
+      logger(`[Info] YouTube oEmbed lookup skipped: ${oembedErr.message}`);
+    }
+  }
+
+  if (!parsedTitle) {
+    parsedTitle = `YouTube Video ${videoId ? `(${videoId})` : ''}`.trim();
+  }
+
+  const combinedDescription = transcriptText
+    ? `${shortDesc ? `Video Description:\n${shortDesc}\n\n` : ''}Video Transcript:\n${transcriptText}`
+    : shortDesc;
+
+  const meta = {
+    title: parsedTitle,
+    description: combinedDescription,
+    displayUrl,
+    ownerUsername,
+    videoId,
+    canonicalUrl,
+    hasTranscript: Boolean(transcriptText),
+  };
+  logger(`[Ingest] YouTube metadata scraped: "${meta.title}" (desc=${shortDesc.length} chars, transcript=${transcriptText.length} chars)`);
+  return meta;
 }
 
 // ── Helper: Parse a dataset item from apify/facebook-posts-scraper ──
@@ -674,28 +795,46 @@ async function extractUrl(url, depth, existingCategories, options, logger) {
   } else if (sourceType === 'facebook') {
     scrapedMeta = await scrapeFacebookUrl(url, apifyToken, logger);
   } else if (sourceType === 'youtube') {
-    // First try fallback scraper for YouTube
+    // First try native YouTube scraper (HTML player response + oEmbed + captions)
     scrapedMeta = await getYouTubeMetadataFallback(url, logger);
 
-    // If description is missing, try Apify for deeper analysis
-    const needsApifyFallback = !scrapedMeta || !scrapedMeta.description;
+    // Fall back to Apify when transcript or real description is missing
+    const needsApifyFallback = !scrapedMeta || !scrapedMeta.hasTranscript || isGenericYouTubeBoilerplate(scrapedMeta.description);
 
     if (needsApifyFallback && apifyToken) {
-      logger(`[Ingest] Falling back to Apify YouTube Scraper for deeper analysis...`);
+      logger(`[Ingest] Falling back to Apify YouTube Scraper for transcript & metadata...`);
       const dataset = await runApifyActorSync('apify/youtube-scraper', {
         startUrls: [{ url }],
-        maxResults: 1
+        maxResults: 1,
+        downloadSubtitles: true,
+        subtitlesFormat: 'plaintext',
       }, apifyToken, logger);
 
       if (dataset && dataset[0]) {
         const resItem = dataset[0];
+        const apifySubtitles = extractApifyYouTubeSubtitles(resItem);
+        const apifyDesc = typeof resItem.description === 'string' && !isGenericYouTubeBoilerplate(resItem.description)
+          ? resItem.description.trim()
+          : '';
+        const baseDesc = apifyDesc || (!isGenericYouTubeBoilerplate(scrapedMeta?.description) ? scrapedMeta.description : '');
+        const combinedDesc = apifySubtitles
+          ? `${baseDesc ? `Video Description:\n${baseDesc}\n\n` : ''}Video Transcript:\n${apifySubtitles}`
+          : baseDesc;
+
         scrapedMeta = {
+          ...scrapedMeta,
           title: resItem.title || scrapedMeta?.title || 'YouTube Video',
-          description: resItem.description || scrapedMeta?.description || '',
+          description: combinedDesc,
           displayUrl: resItem.thumbnailUrl || scrapedMeta?.displayUrl || '',
-          ownerUsername: resItem.channelName || scrapedMeta?.ownerUsername || 'YouTube Channel'
+          ownerUsername: resItem.channelName || scrapedMeta?.ownerUsername || 'YouTube Channel',
+          hasTranscript: Boolean(apifySubtitles || scrapedMeta?.hasTranscript),
         };
       }
+    }
+
+    if (scrapedMeta && !scrapedMeta.hasTranscript && isGenericYouTubeBoilerplate(scrapedMeta.description) && geminiKeys.length === 0) {
+      logger(`[Error] Could not extract YouTube transcript or video description for: ${url}`);
+      return { success: false, error: 'Could not extract YouTube video content or transcript. Please try again or ensure Gemini/Apify is configured.' };
     }
   } else if (sourceType === 'github') {
     scrapedMeta = await scrapeGitHubUrl(url, logger);
@@ -755,6 +894,7 @@ Return the response strictly inside the JSON schema.`;
   try {
     const llmResult = await generateStructuredNoteWithFallback({
       prompt,
+      youtubeUrl: sourceType === 'youtube' ? (scrapedMeta.canonicalUrl || url) : undefined,
       geminiKeys,
       nvidiaKeys,
       logger,
@@ -833,4 +973,8 @@ module.exports = {
   scrapeFacebookUrl,
   scrapeGitHubUrl,
   scrapeGenericWebpage,
+  extractYouTubeVideoId,
+  isGenericYouTubeBoilerplate,
+  extractApifyYouTubeSubtitles,
+  getYouTubeMetadataFallback,
 };

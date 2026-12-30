@@ -5,6 +5,10 @@ const {
   detectSourceType,
   parseFacebookPostItem,
   scrapeFacebookUrl,
+  extractYouTubeVideoId,
+  isGenericYouTubeBoilerplate,
+  extractApifyYouTubeSubtitles,
+  getYouTubeMetadataFallback,
 } = require('../ingest');
 
 test('detectSourceType recognizes Facebook share, watch, and fb.watch URLs', () => {
@@ -167,4 +171,62 @@ test('scrapeFacebookUrl returns null when apifyToken is missing or all actors re
     mockErrorActor
   );
   assert.equal(failed, null);
+});
+
+test('extractYouTubeVideoId and isGenericYouTubeBoilerplate handle long-form, live, and boilerplate cases', () => {
+  assert.equal(extractYouTubeVideoId('https://www.youtube.com/watch?v=aircAruvnKk'), 'aircAruvnKk');
+  assert.equal(extractYouTubeVideoId('https://youtu.be/aircAruvnKk?t=12'), 'aircAruvnKk');
+  assert.equal(extractYouTubeVideoId('https://www.youtube.com/live/aircAruvnKk'), 'aircAruvnKk');
+
+  assert.equal(
+    isGenericYouTubeBoilerplate('Enjoy the videos and music you love, upload original content, and share it all with friends, family, and the world on YouTube.'),
+    true
+  );
+  assert.equal(isGenericYouTubeBoilerplate(''), true);
+  assert.equal(isGenericYouTubeBoilerplate('In this 45-minute lecture, we cover gradient descent.'), false);
+});
+
+test('extractApifyYouTubeSubtitles extracts transcript from plaintext or subtitle arrays', () => {
+  assert.equal(
+    extractApifyYouTubeSubtitles({ subtitles: [{ language: 'en', plaintext: 'Hello world from video.' }] }),
+    'Hello world from video.'
+  );
+  assert.equal(
+    extractApifyYouTubeSubtitles({ transcript: 'Direct transcript field.' }),
+    'Direct transcript field.'
+  );
+});
+
+test('getYouTubeMetadataFallback strips generic YouTube boilerplate and uses oEmbed + ytInitialPlayerResponse', async () => {
+  const mockFetch = async (url) => {
+    if (url.includes('youtube.com/oembed')) {
+      return {
+        ok: true,
+        json: async () => ({
+          title: 'Deep Learning Chapter 1',
+          author_name: '3Blue1Brown',
+          thumbnail_url: 'https://i.ytimg.com/vi/aircAruvnKk/hqdefault.jpg',
+        }),
+      };
+    }
+    return {
+      ok: true,
+      text: async () => `
+        <html>
+          <head>
+            <meta property="og:title" content="YouTube">
+            <meta property="og:description" content="Enjoy the videos and music you love, upload original content, and share it all with friends, family, and the world on YouTube.">
+          </head>
+          <body></body>
+        </html>
+      `,
+    };
+  };
+
+  const meta = await getYouTubeMetadataFallback('https://www.youtube.com/watch?v=aircAruvnKk', () => {}, mockFetch);
+  assert.equal(meta.title, 'Deep Learning Chapter 1');
+  assert.equal(meta.ownerUsername, '3Blue1Brown');
+  assert.equal(meta.description, '');
+  assert.equal(meta.hasTranscript, false);
+  assert.equal(meta.canonicalUrl, 'https://www.youtube.com/watch?v=aircAruvnKk');
 });

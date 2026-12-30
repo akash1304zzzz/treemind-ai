@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   Shield, Key, Copy, Download, Activity, CheckCircle, XCircle,
-  RefreshCw, LogOut, Sparkles, AlertTriangle, Play, Eye, EyeOff
+  RefreshCw, LogOut, Sparkles, AlertTriangle, Play, Eye, EyeOff, MessageSquare
 } from 'lucide-react';
 import { useUI, AutoScrollConsole } from './ui.jsx';
 
@@ -48,6 +48,10 @@ export default function AdminView({ adminPassword, apiUrl, onLogout }) {
   const [testingExtract, setTestingExtract] = useState(false);
   const [testLog, setTestLog] = useState('');
 
+  // Feedback State
+  const [feedbackItems, setFeedbackItems] = useState([]);
+  const [loadingFeedback, setLoadingFeedback] = useState(false);
+
   const headers = {
     'x-admin-password': adminPassword,
     'Content-Type': 'application/json',
@@ -79,11 +83,27 @@ export default function AdminView({ adminPassword, apiUrl, onLogout }) {
     }
   }, [adminFetch]);
 
+  const loadFeedback = useCallback(async () => {
+    setLoadingFeedback(true);
+    try {
+      const data = await adminFetch('/feedback');
+      setFeedbackItems(Array.isArray(data.items) ? data.items : []);
+      setError('');
+    } catch (e) {
+      setFeedbackItems([]);
+      setError(e.message);
+    } finally {
+      setLoadingFeedback(false);
+    }
+  }, [adminFetch]);
+
   useEffect(() => {
     if (activeTab === 'diagnostics') {
       loadDiagnostics();
+    } else if (activeTab === 'feedback') {
+      loadFeedback();
     }
-  }, [activeTab, loadDiagnostics]);
+  }, [activeTab, loadDiagnostics, loadFeedback]);
 
   const handleGenerateTokens = async (e) => {
     e.preventDefault();
@@ -211,6 +231,7 @@ export default function AdminView({ adminPassword, apiUrl, onLogout }) {
   const navItems = [
     { key: 'tokens', label: 'Generate Tokens', icon: <Key size={20} /> },
     { key: 'diagnostics', label: 'Diagnostics', icon: <Activity size={20} /> },
+    { key: 'feedback', label: 'User Feedback', icon: <MessageSquare size={20} /> },
   ];
 
   return (
@@ -528,6 +549,62 @@ export default function AdminView({ adminPassword, apiUrl, onLogout }) {
                   <AutoScrollConsole text={testLog} style={{ maxHeight: 260 }} />
                 )}
               </div>
+            </div>
+          )}
+
+          {/* ─── TAB 3: USER FEEDBACK & FEATURE REQUESTS ─── */}
+          {activeTab === 'feedback' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <h2 style={{ fontSize: 18, fontWeight: 700, margin: 0 }}>User Feedback &amp; Feature Requests</h2>
+                <button type="button" onClick={loadFeedback} disabled={loadingFeedback} style={btnSecondary}>
+                  <RefreshCw size={14} /> {loadingFeedback ? 'Refreshing...' : 'Refresh'}
+                </button>
+              </div>
+
+              {feedbackItems.length === 0 && !loadingFeedback ? (
+                <div style={{ background: 'var(--bg-surface)', borderRadius: 12, padding: 28, textAlign: 'center', border: '1px solid var(--border-color)', color: 'var(--text-secondary)' }}>
+                  No feedback or feature requests submitted yet.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  {feedbackItems.map((item) => (
+                    <div key={item.id || item.receivedAt} style={{ background: 'var(--bg-surface)', borderRadius: 12, padding: 18, border: '1px solid var(--border-color)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 8 }}>
+                        <span style={{
+                          fontSize: 11.5,
+                          fontWeight: 700,
+                          padding: '3px 10px',
+                          borderRadius: 999,
+                          background: item.category === 'feature' ? 'rgba(139, 92, 246, 0.14)' : 'rgba(59, 130, 246, 0.14)',
+                          color: item.category === 'feature' ? '#a78bfa' : '#60a5fa',
+                        }}>
+                          {item.category === 'feature' ? 'Feature Request' : 'App Feedback / Bug'}
+                        </span>
+                        <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                          {item.receivedAt ? new Date(item.receivedAt).toLocaleString() : ''}
+                          {item.appVersion ? ` • v${item.appVersion}` : ''}
+                        </span>
+                      </div>
+                      <p style={{ margin: 0, fontSize: 14, lineHeight: 1.55, whiteSpace: 'pre-wrap', color: 'var(--text-primary)' }}>
+                        {item.message}
+                      </p>
+                      {item.email && (
+                        <p style={{ margin: '8px 0 0', fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                          Contact: {item.email}
+                        </p>
+                      )}
+                      {item.screenshotDataUrl && (
+                        <img
+                          src={item.screenshotDataUrl}
+                          alt="User feedback screenshot"
+                          style={{ marginTop: 10, maxHeight: 200, borderRadius: 8, border: '1px solid var(--border-color)' }}
+                        />
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>

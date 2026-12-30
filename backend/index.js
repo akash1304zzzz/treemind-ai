@@ -25,6 +25,7 @@ const {
   issueAppSessionToken,
   issueBillingPassToken,
   claimReplayKey,
+  saveFeedbackEntry,
 } = require('./security');
 const {
   isPlayServiceConfigured,
@@ -382,7 +383,7 @@ app.post('/api/token/generate', adminLimiter, (req, res) => {
 // ══════════════════════════════════════════════════════════════════════════
 // POST /api/feedback — User feedback & feature requests (optional screenshot)
 // ══════════════════════════════════════════════════════════════════════════
-app.post('/api/feedback', (req, res) => {
+app.post('/api/feedback', publicAuthLimiter, async (req, res) => {
   const { category, message, email, screenshotDataUrl, appVersion } = req.body || {};
   if (typeof message !== 'string' || !message.trim()) {
     return res.status(400).json({ error: 'Feedback message is required.' });
@@ -392,16 +393,32 @@ app.post('/api/feedback', (req, res) => {
   const cleanEmail = typeof email === 'string' ? email.trim().slice(0, 200) : '';
   const hasScreenshot = typeof screenshotDataUrl === 'string' && screenshotDataUrl.startsWith('data:image/') && screenshotDataUrl.length <= 2_800_000;
 
-  console.log('[Feedback]', JSON.stringify({
-    category: cleanCategory,
-    email: cleanEmail || null,
-    appVersion: typeof appVersion === 'string' ? appVersion.slice(0, 64) : null,
-    hasScreenshot,
-    message: cleanMessage,
-    receivedAt: new Date().toISOString(),
-  }));
+  try {
+    const saved = await saveFeedbackEntry({
+      category: cleanCategory,
+      message: cleanMessage,
+      email: cleanEmail,
+      appVersion: typeof appVersion === 'string' ? appVersion.slice(0, 64) : null,
+      hasScreenshot,
+      screenshotDataUrl: hasScreenshot ? screenshotDataUrl : undefined,
+      receivedAt: new Date().toISOString(),
+    });
 
-  res.json({ ok: true, receivedAt: new Date().toISOString() });
+    console.log('[Feedback]', JSON.stringify({
+      id: saved.id,
+      category: saved.category,
+      email: saved.email,
+      appVersion: saved.appVersion,
+      hasScreenshot: saved.hasScreenshot,
+      message: saved.message,
+      receivedAt: saved.receivedAt,
+    }));
+
+    return res.json({ ok: true, id: saved.id, receivedAt: saved.receivedAt });
+  } catch (err) {
+    console.error('[Feedback] Failed to save feedback:', err.message);
+    return res.status(500).json({ error: 'Failed to save feedback.' });
+  }
 });
 
 // Reject disallowed CORS origins cleanly with JSON 403

@@ -13,6 +13,7 @@ const {
   getTokenSecret,
   timingSafeEqualStrings,
   hasUpstashConfig,
+  listFeedbackEntries,
 } = require('./security');
 const { isPlayServiceConfigured } = require('./playServices');
 
@@ -253,6 +254,17 @@ router.get('/diagnostics', (_req, res) => {
     adminPassword: adminPwd && adminPwd !== 'admin123' ? 'custom' : 'default',
     serverTime: new Date().toISOString(),
   });
+});
+
+// 5. GET /feedback — List user feedback & feature requests
+router.get('/feedback', async (req, res) => {
+  try {
+    const limit = Math.max(1, Math.min(200, parseInt(req.query.limit, 10) || 100));
+    const items = await listFeedbackEntries(limit);
+    res.json({ items });
+  } catch (err) {
+    res.status(500).json({ error: err.message || 'Failed to load feedback.' });
+  }
 });
 
 module.exports = { router, adminMiddleware, generateToken, verifyToken };

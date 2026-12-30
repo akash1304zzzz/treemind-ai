@@ -68,7 +68,7 @@ const NOTE_REVIEW_OPTIONS = [
 // Capacitor Android: app runs from local assets, needs explicit backend URL
 const isCapacitor = window.Capacitor !== undefined;
 const CLOUD_URL = 'https://treemind-ai.vercel.app';
-const WEB_APP_VERSION = 'v2.1.5 (Web)';
+const WEB_APP_VERSION = 'v2.1.6 (Web)';
 const PRIVACY_URL = isCapacitor ? `${CLOUD_URL}/privacy.html` : '/privacy.html';
 const TERMS_URL = isCapacitor ? `${CLOUD_URL}/terms.html` : '/terms.html';
 const PURCHASE_FORM_URL = 'https://docs.google.com/forms/d/e/1FAIpQLSc_fMaEkCLeyzSC37D3JwazAQWEn90KiwuqulAFx8jtX3n2BA/viewform';
@@ -318,6 +318,7 @@ export default function App() {
   
   // Settings State (persisted on device in IndexedDB)
   const [showSettings, setShowSettings] = useState(false);
+  const [showFeedbackModal, setShowFeedbackModal] = useState(false);
   const [geminiKey, setGeminiKey] = useState('');
   const [geminiBackupKey, setGeminiBackupKey] = useState('');
   const [nvidiaKey, setNvidiaKey] = useState('');
@@ -2321,25 +2322,47 @@ export default function App() {
                 <p style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 1 }}>Organize your knowledge tree</p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowSettings(true)}
-              aria-label="Open settings"
-              style={{
-                width: 36,
-                height: 36,
-                borderRadius: 10,
-                border: '1px solid var(--border-color)',
-                background: 'var(--bg-deep)',
-                color: 'var(--text-secondary)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-              }}
-            >
-              <Settings size={16} />
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <button
+                type="button"
+                onClick={() => { setFeedbackSent(false); setShowFeedbackModal(true); }}
+                aria-label="Send feedback or request a feature"
+                title="Feedback & Feature Requests"
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 10,
+                  border: '1px solid var(--border-color)',
+                  background: 'var(--bg-deep)',
+                  color: 'var(--accent-primary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                }}
+              >
+                <MessageSquare size={16} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSettings(true)}
+                aria-label="Open settings"
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: 10,
+                  border: '1px solid var(--border-color)',
+                  background: 'var(--bg-deep)',
+                  color: 'var(--text-secondary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                }}
+              >
+                <Settings size={16} />
+              </button>
+            </div>
           </div>
 
           <div className="folders-dashboard-strip">
@@ -2534,7 +2557,18 @@ export default function App() {
             <button
               type="button"
               className="action-btn btn-secondary"
-              style={{ flexGrow: 1, padding: '9px 12px', fontSize: 13 }}
+              style={{ flexGrow: 1, padding: '9px 10px', fontSize: 13 }}
+              onClick={() => { setFeedbackSent(false); setShowFeedbackModal(true); }}
+              title="Send Feedback or Request a Feature"
+            >
+              <MessageSquare size={15} color="var(--accent-primary)" />
+              <span>Feedback</span>
+            </button>
+
+            <button
+              type="button"
+              className="action-btn btn-secondary"
+              style={{ flexGrow: 1, padding: '9px 10px', fontSize: 13 }}
               onClick={() => setShowSettings(true)}
             >
               <Settings size={15} />
@@ -3750,6 +3784,16 @@ export default function App() {
                 type="button"
                 className="action-btn btn-secondary"
                 style={{ flex: 1, padding: '12px' }}
+                onClick={() => { setFeedbackSent(false); setShowFeedbackModal(true); }}
+              >
+                <MessageSquare size={16} color="var(--accent-primary)" />
+                <span>Feedback</span>
+              </button>
+
+              <button
+                type="button"
+                className="action-btn btn-secondary"
+                style={{ flex: 1, padding: '12px' }}
                 onClick={() => setShowSettings(true)}
               >
                 <Settings size={16} />
@@ -4427,6 +4471,108 @@ export default function App() {
                 <span>Download .html</span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Feedback & Feature Requests Modal */}
+      {showFeedbackModal && (
+        <div className="modal-overlay" onClick={() => setShowFeedbackModal(false)}>
+          <div className="modal-container glass-panel settings-modal" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h2 style={{ fontFamily: 'Outfit', fontSize: 18, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 8 }}>
+                <MessageSquare size={18} color="var(--accent-primary)" /> Feedback &amp; Feature Requests
+              </h2>
+              <button className="modal-close-btn" onClick={() => setShowFeedbackModal(false)}>
+                <X size={18} />
+              </button>
+            </div>
+            <p style={{ color: 'var(--text-secondary)', fontSize: 13, marginTop: 6, lineHeight: 1.5 }}>
+              Have a feature idea or ran into an issue? Let us know! You can also attach a screenshot.
+            </p>
+
+            <form onSubmit={handleSubmitFeedback} style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 14 }}>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button
+                  type="button"
+                  className={`action-btn ${feedbackCategory === 'feedback' ? 'btn-primary' : 'btn-secondary'}`}
+                  style={{ flex: 1, justifyContent: 'center', padding: '9px 12px', fontSize: 13 }}
+                  onClick={() => setFeedbackCategory('feedback')}
+                >
+                  App Feedback / Bug
+                </button>
+                <button
+                  type="button"
+                  className={`action-btn ${feedbackCategory === 'feature' ? 'btn-primary' : 'btn-secondary'}`}
+                  style={{ flex: 1, justifyContent: 'center', padding: '9px 12px', fontSize: 13 }}
+                  onClick={() => setFeedbackCategory('feature')}
+                >
+                  Feature Request
+                </button>
+              </div>
+
+              <textarea
+                className="url-input"
+                rows={4}
+                placeholder={feedbackCategory === 'feature' ? 'Describe the new feature you would love to see...' : 'Share your feedback or describe any issue...'}
+                value={feedbackMessage}
+                onChange={(e) => { setFeedbackMessage(e.target.value); setFeedbackSent(false); }}
+                style={{ resize: 'vertical', minHeight: 100, fontFamily: 'inherit' }}
+              />
+
+              <input
+                type="email"
+                className="url-input"
+                placeholder="Your email (optional, if you'd like a reply)"
+                value={feedbackEmail}
+                onChange={(e) => setFeedbackEmail(e.target.value)}
+              />
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="action-btn btn-secondary"
+                  style={{ padding: '8px 12px', fontSize: 12.5 }}
+                  onClick={() => feedbackFileRef.current?.click()}
+                >
+                  <Camera size={14} />
+                  <span>{feedbackScreenshot ? 'Change Screenshot' : 'Attach Screenshot (Optional)'}</span>
+                </button>
+                {feedbackScreenshot && (
+                  <button
+                    type="button"
+                    className="action-btn btn-secondary"
+                    style={{ padding: '8px 10px', fontSize: 12, color: 'var(--color-danger)' }}
+                    onClick={() => setFeedbackScreenshot('')}
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+
+              {feedbackScreenshot && (
+                <img
+                  src={feedbackScreenshot}
+                  alt="Screenshot preview"
+                  style={{ maxHeight: 150, width: 'auto', alignSelf: 'flex-start', borderRadius: 8, border: '1px solid var(--border-color)' }}
+                />
+              )}
+
+              <button
+                type="submit"
+                className="action-btn btn-primary"
+                disabled={submittingFeedback || !feedbackMessage.trim()}
+                style={{ justifyContent: 'center', padding: '11px 16px', fontSize: 13.5, fontWeight: 700 }}
+              >
+                {submittingFeedback ? 'Sending...' : 'Send Feedback'}
+              </button>
+
+              {feedbackSent && (
+                <p style={{ fontSize: 12.5, color: '#10b981', fontWeight: 600 }}>
+                  ✓ Thank you! Your feedback has been received.
+                </p>
+              )}
+            </form>
           </div>
         </div>
       )}

@@ -121,15 +121,19 @@ function validateStructuredNote(noteJson) {
   return noteJson;
 }
 
-async function callGeminiNote({ apiKey, model, prompt, fetchFn, logger }) {
-  logger(`[LLM] Calling Gemini API (${model})...`);
+async function callGeminiNote({ apiKey, model, prompt, youtubeUrl, fetchFn, logger }) {
+  logger(`[LLM] Calling Gemini API (${model}${youtubeUrl ? ' + YouTube video' : ''})...`);
+  const parts = youtubeUrl
+    ? [{ fileData: { fileUri: youtubeUrl } }, { text: prompt }]
+    : [{ text: prompt }];
+
   const res = await fetchWithFastFallback(
     `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
+        contents: [{ parts }],
         generationConfig: {
           responseMimeType: 'application/json',
           responseSchema: {
@@ -145,6 +149,7 @@ async function callGeminiNote({ apiKey, model, prompt, fetchFn, logger }) {
           },
         },
       }),
+      signal: youtubeUrl ? AbortSignal.timeout(60000) : undefined,
     },
     { fetchFn, logger }
   );
@@ -218,6 +223,7 @@ async function callNvidiaNote({ apiKey, model, prompt, fetchFn, logger }) {
  */
 async function generateStructuredNoteWithFallback({
   prompt,
+  youtubeUrl,
   geminiKeys = [],
   nvidiaKeys = [],
   logger = () => {},
@@ -253,19 +259,37 @@ async function generateStructuredNoteWithFallback({
             apiKey: current.apiKey,
             model: models[mIdx],
             prompt,
+            youtubeUrl,
             fetchFn,
             logger,
           });
           return { noteJson, provider: current.label, model: models[mIdx] };
         } catch (err) {
           lastError = err;
+          // If YouTube fileData caused a 400 on this model, retry text-only once on the same model
+          if (youtubeUrl && err.status === 400) {
+            try {
+              logger(`[Warning] ${current.label} (${models[mIdx]}) rejected YouTube fileData (${err.message}), retrying text-only...`);
+              const textOnlyNote = await callGeminiNote({
+                apiKey: current.apiKey,
+                model: models[mIdx],
+                prompt,
+                youtubeUrl: undefined,
+                fetchFn,
+                logger,
+              });
+              return { noteJson: textOnlyNote, provider: current.label, model: models[mIdx] };
+            } catch (textErr) {
+              lastError = textErr;
+            }
+          }
           // Only try an alternate Gemini model on 404 (model unavailable); otherwise move straight to backup key/provider
           if (err.status === 404 && mIdx < models.length - 1) {
             logger(`[Warning] ${current.label} model ${models[mIdx]} unavailable (${err.message}), trying ${models[mIdx + 1]}...`);
             continue;
           }
           logger(
-            `[Warning] ${current.label} failed (${err.message})${hasNext ? ', switching to backup API...' : ''}`
+            `[Warning] ${current.label} failed (${lastError.message})${hasNext ? ', switching to backup API...' : ''}`
           );
           break;
         }
