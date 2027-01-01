@@ -3,6 +3,7 @@
  * for TreeMind AI Capacitor Android builds.
  */
 
+import { Capacitor } from '@capacitor/core';
 import { NativePurchases, PURCHASE_TYPE } from '@capgo/native-purchases';
 import { PlayIntegrity } from '@capacitor-community/play-integrity';
 import * as db from './storage.js';
@@ -140,7 +141,7 @@ const SESSION_CACHE_KEY = 'treemind_app_session';
 let inFlightIntegrityPromise = null;
 
 export function isAndroidNative() {
-  return typeof window !== 'undefined' && window.Capacitor !== undefined;
+  return Capacitor.isNativePlatform();
 }
 
 /**

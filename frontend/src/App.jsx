@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import posthog from 'posthog-js';
 import Fuse from 'fuse.js';
+import { Capacitor } from '@capacitor/core';
 import { SendIntent } from '@mindlib-capacitor/send-intent';
 import { App as CapApp } from '@capacitor/app';
 import CalendarView from './CalendarView';
@@ -66,7 +67,7 @@ const NOTE_REVIEW_OPTIONS = [
 ];
 
 // Capacitor Android: app runs from local assets, needs explicit backend URL
-const isCapacitor = window.Capacitor !== undefined;
+const isCapacitor = Capacitor.isNativePlatform();
 const CLOUD_URL = 'https://treemind-ai.vercel.app';
 const WEB_APP_VERSION = 'v2.1.6 (Web)';
 const PRIVACY_URL = isCapacitor ? `${CLOUD_URL}/privacy.html` : '/privacy.html';

@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import { Share } from '@capacitor/share';
 
 const PUBLIC_WEB_ORIGIN = 'https://treemind-ai.vercel.app';
@@ -292,7 +293,7 @@ export async function decodeSharePayload(hashOrToken) {
 
 export async function buildShareUrl(note, options = {}) {
   const token = await encodeSharePayload(note, options);
-  const isNative = typeof window !== 'undefined' && window.Capacitor !== undefined;
+  const isNative = Capacitor.isNativePlatform();
   const base = isNative
     ? PUBLIC_WEB_ORIGIN
     : typeof window !== 'undefined'
@@ -304,7 +305,7 @@ export async function buildShareUrl(note, options = {}) {
 export async function shareNoteNativeOrWeb(note, options = {}) {
   const text = formatNoteAsText(note, options);
   const title = note?.title || 'TreeMind AI Note';
-  const isNative = typeof window !== 'undefined' && window.Capacitor !== undefined;
+  const isNative = Capacitor.isNativePlatform();
 
   if (isNative) {
     await Share.share({
